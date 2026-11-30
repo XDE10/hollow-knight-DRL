@@ -35,9 +35,7 @@ FILE_IDENTIFIER: bytes = b"HKRL"
 # variable-size fields comfortably below the transport frame limit.
 MAX_REWARD_EVENTS: int = 4096
 MAX_ENTITIES: int = 64
-MAX_ACTION_MASK_LENGTH: int = len(
-    action_mask_layout(enable_macro=True, n_macros=DEFAULT_N_MACROS)
-)
+MAX_ACTION_MASK_LENGTH: int = len(action_mask_layout(enable_macro=True, n_macros=DEFAULT_N_MACROS))
 MAX_INFO_BYTES: int = 16 * 1024
 
 # Generated StepResponse.Info uses vtable field offset 26.  Reading its length
@@ -254,16 +252,14 @@ def decode_step_response(
     """
     import numpy as np
 
-    if expected_action_mask_length is not None:
-        if (
-            not isinstance(expected_action_mask_length, int)
-            or isinstance(expected_action_mask_length, bool)
-            or not 0 <= expected_action_mask_length <= MAX_ACTION_MASK_LENGTH
-        ):
-            raise ValueError(
-                "expected_action_mask_length must be an integer in "
-                f"[0, {MAX_ACTION_MASK_LENGTH}]"
-            )
+    if expected_action_mask_length is not None and (
+        not isinstance(expected_action_mask_length, int)
+        or isinstance(expected_action_mask_length, bool)
+        or not 0 <= expected_action_mask_length <= MAX_ACTION_MASK_LENGTH
+    ):
+        raise ValueError(
+            f"expected_action_mask_length must be an integer in [0, {MAX_ACTION_MASK_LENGTH}]"
+        )
     if not isinstance(max_entities, int) or isinstance(max_entities, bool) or max_entities < 0:
         raise ValueError("max_entities must be a non-negative integer")
     entity_limit = min(max_entities, MAX_ENTITIES)
@@ -300,8 +296,7 @@ def decode_step_response(
         and not (error_code != StatusCode.OK and action_mask_length == 0)
     ):
         raise ValueError(
-            f"action_mask length {action_mask_length} != expected "
-            f"{expected_action_mask_length}"
+            f"action_mask length {action_mask_length} != expected {expected_action_mask_length}"
         )
 
     observation = response.Observation()
