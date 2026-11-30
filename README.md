@@ -19,10 +19,10 @@
 | 阶段 2 · 在线世界模型正则 PPO | **100 / 100 (100%)** | 31 / 100 (31%) | — | 1.33 格 |
 | **阶段 3 · 辐辉 GRPO-PPO + 低温退火（最终冠军）** | **100 / 100 (100%)** | **65 / 100 (65%)** | **67 / 100 (67%)** | **0.47 格** |
 
-* **项目全景说明文档（DreamerV3 思想演进 + 模型/训练图解 + 常见 Q&A）**：[`docs/project_guide.md`](docs/project_guide.md)
-* 完整算法原理、世界模型血统与消融对比：[`docs/sisters_champion.md`](docs/sisters_champion.md)
-* 详细环境配置与存档准备指南：[`docs/setup_guide.md`](docs/setup_guide.md)
-* 百局逐场验收回执与校验和：[`models/sisters_champion/README.md`](models/sisters_champion/README.md)
+* **项目全景说明文档（DreamerV3 思想演进 + 模型/训练图解 + 常见 Q&A）**：[`docs/project_guide.md`](src/docs/project_guide.md)
+* 完整算法原理、世界模型血统与消融对比：[`docs/sisters_champion.md`](src/docs/sisters_champion.md)
+* 详细环境配置与存档准备指南：[`docs/setup_guide.md`](src/docs/setup_guide.md)
+* 百局逐场验收回执与校验和：[`models/sisters_champion/README.md`](src/models/sisters_champion/README.md)
 
 ---
 
@@ -34,12 +34,12 @@
 
 ```powershell
 git clone --depth 1 https://github.com/XDE10/hollow-knight-DRL.git
-cd hollow-knight-DRL
+cd hollow-knight-DRL/src
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -e ./python
 ```
 
-Linux 在仓库根目录执行：
+Linux 克隆后也进入 `hollow-knight-DRL/src`，执行：
 
 ```bash
 python3 -m venv .venv
@@ -121,4 +121,4 @@ python scripts/sisters/train_online_ppo.py --help
 
 MIT — 详见 [`LICENSE`](LICENSE)。
 
-本项目通过 Modding API 与 Team Cherry 的《空洞骑士》交互。请使用合法取得的游戏副本，并遵守游戏及 Modding API 的使用条款。参与开发见 [贡献指南](CONTRIBUTING.md) 和 [社区行为准则](CODE_OF_CONDUCT.md)，安全问题见 [SECURITY.md](SECURITY.md)。
+本项目通过 Modding API 与 Team Cherry 的《空洞骑士》交互。请使用合法取得的游戏副本，并遵守游戏及 Modding API 的使用条款。参与开发见 [贡献指南](.github/CONTRIBUTING.md) 和 [社区行为准则](.github/CODE_OF_CONDUCT.md)，安全问题见 [SECURITY.md](.github/SECURITY.md)。

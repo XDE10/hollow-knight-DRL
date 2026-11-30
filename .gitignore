@@ -16,8 +16,8 @@ htmlcov/
 *.so
 
 # ---- Generated C# schema bindings (Python bindings ship with the package) ----
-schema/gen/
-mod/HKRLEnvMod/Schema/HKRL/
+/src/schema/gen/
+/src/mod/HKRLEnvMod/Schema/HKRL/
 
 # ---- ML artifacts (large binaries distributed via GitHub Releases) ----
 checkpoints/
@@ -26,7 +26,7 @@ wandb/
 *.pt
 *.pth
 *.onnx
-models/sisters_champion/*.bin
+/src/models/sisters_champion/*.bin
 logs/
 *.jsonl
 *.csv

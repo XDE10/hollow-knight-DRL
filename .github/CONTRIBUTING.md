@@ -2,7 +2,7 @@
 
 提交问题时，请写明操作系统、游戏和 Modding API 版本、仓库提交或 Release 版本、最短复现命令，以及相关日志片段。请先从日志中移除账号信息、访问令牌和本机私人路径。安全问题的报告方式见 [SECURITY.md](SECURITY.md)。
 
-提交修改前，按 [安装手册](docs/setup_guide.md) 配置环境，在仓库根目录运行以下检查：
+提交修改前，按 [安装手册](../src/docs/setup_guide.md) 配置环境，在 `src/` 目录运行以下检查：
 
 ```bash
 python -m pip install -e './python[dev]'

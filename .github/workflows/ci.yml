@@ -18,6 +18,7 @@ jobs:
     defaults:
       run:
         shell: bash -el {0}
+        working-directory: src
 
     steps:
       - name: Check out repository
@@ -27,7 +28,7 @@ jobs:
         uses: conda-incubator/setup-miniconda@v4
         with:
           miniforge-version: latest
-          environment-file: environment.yml
+          environment-file: src/environment.yml
           activate-environment: hkrl
           auto-activate: false
           mamba-version: "*"

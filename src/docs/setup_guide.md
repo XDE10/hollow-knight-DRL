@@ -1,6 +1,6 @@
 # 环境配置与排障指南
 
-本指南适用于 Windows 和原生 Linux 版《空洞骑士》。建议先按 [README 快速上手](../README.md) 创建并安装 Python 虚拟环境。
+本指南适用于 Windows 和原生 Linux 版《空洞骑士》。建议先按 [README 快速上手](../../README.md) 创建并安装 Python 虚拟环境。下文命令在 `src/` 目录运行。
 
 ---
 
