@@ -17,6 +17,10 @@ from typing import Any
 import numpy as np
 import torch
 
+from hkrl.learner.checkpoint_payload import (
+    DEFAULT_CHECKPOINT_PAYLOAD_LIMITS,
+    validate_model_state_dict,
+)
 from hkrl.models.base import ActorCritic
 from hkrl.models.heads import ACTION_TENSOR_DIM_NO_MACRO
 from hkrl.spaces import (
@@ -373,9 +377,16 @@ class GameWorker:
         checkpoint_version: int,
         state: Mapping[str, object],
     ) -> bool:
-        model_state = state.get("model_state_dict")
-        if not isinstance(model_state, Mapping):
-            raise ValueError("checkpoint missing model_state_dict")
+        payload_limits = getattr(
+            self.checkpoint_client,
+            "payload_limits",
+            DEFAULT_CHECKPOINT_PAYLOAD_LIMITS,
+        )
+        model_state = validate_model_state_dict(
+            state.get("model_state_dict"),
+            expected_state=self.model.state_dict(),
+            limits=payload_limits,
+        )
         self.model.load_state_dict(model_state)
         _, tuning = _checkpoint_tuning(state)
         if tuning is not None:

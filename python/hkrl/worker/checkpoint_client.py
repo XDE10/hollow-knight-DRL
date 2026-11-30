@@ -9,6 +9,10 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import pickletools
+import struct
+import zipfile
+from collections.abc import Mapping
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
@@ -17,9 +21,25 @@ from urllib.parse import quote, urljoin, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, url2pathname, urlopen
 
 import torch
+from torch._subclasses.fake_tensor import FakeTensorMode
 
-from hkrl.learner.checkpoint_payload import validate_checkpoint_payload
+from hkrl.learner.checkpoint_payload import (
+    DEFAULT_CHECKPOINT_PAYLOAD_LIMITS,
+    CheckpointPayloadLimits,
+    validate_checkpoint_payload,
+)
 from hkrl.learner.checkpoint_registry import CheckpointMeta
+
+DEFAULT_MAX_INDEX_BYTES = 1024 * 1024
+DEFAULT_MAX_CHECKPOINT_BYTES = 256 * 1024 * 1024
+
+_READ_CHUNK_BYTES = 64 * 1024
+_MAX_ARCHIVE_DIRECTORY_BYTES = 1024 * 1024
+_MAX_PICKLE_BYTES = 8 * 1024 * 1024
+_MAX_PICKLE_OPCODES = 500_000
+_ZIP_EOCD_SIGNATURE = b"PK\x05\x06"
+_ZIP64_EOCD_SIGNATURE = b"PK\x06\x06"
+_ZIP64_LOCATOR_SIGNATURE = b"PK\x06\x07"
 
 
 class CheckpointClient:
@@ -31,16 +51,26 @@ class CheckpointClient:
         verify_hash: bool = True,
         auth_token: str | None = None,
         timeout_s: float = 10.0,
+        max_index_bytes: int = DEFAULT_MAX_INDEX_BYTES,
+        max_checkpoint_bytes: int = DEFAULT_MAX_CHECKPOINT_BYTES,
+        payload_limits: CheckpointPayloadLimits = DEFAULT_CHECKPOINT_PAYLOAD_LIMITS,
     ) -> None:
         if auth_token == "":
             raise ValueError("auth_token must not be empty")
         if timeout_s <= 0:
             raise ValueError("timeout_s must be positive")
+        _validate_byte_limit("max_index_bytes", max_index_bytes)
+        _validate_byte_limit("max_checkpoint_bytes", max_checkpoint_bytes)
+        if not isinstance(payload_limits, CheckpointPayloadLimits):
+            raise TypeError("payload_limits must be CheckpointPayloadLimits")
 
         self.registry_endpoint = registry_endpoint
         self.verify_hash = verify_hash
         self.auth_token = auth_token
         self.timeout_s = timeout_s
+        self.max_index_bytes = max_index_bytes
+        self.max_checkpoint_bytes = max_checkpoint_bytes
+        self.payload_limits = payload_limits
         self._current_version = -1
         self._parsed_endpoint = urlparse(registry_endpoint)
         self._kind: Literal["local", "http"]
@@ -70,7 +100,12 @@ class CheckpointClient:
             return -1
         return max(metas)
 
-    def pull(self, version: int) -> dict[str, object]:
+    def pull(
+        self,
+        version: int,
+        *,
+        expected_model_state: Mapping[Any, Any] | None = None,
+    ) -> dict[str, object]:
         """Download + hash-verify a checkpoint; return a loadable state dict.
 
         The checkpoint is loaded only after its content hash matches registry
@@ -91,8 +126,11 @@ class CheckpointClient:
                     f"expected {meta.sha256}, got {actual_hash}"
                 )
 
-        state = validate_checkpoint_payload(
-            torch.load(BytesIO(payload), map_location="cpu", weights_only=True)
+        state = _load_checkpoint_payload(
+            payload,
+            expected_model_state=expected_model_state,
+            max_checkpoint_bytes=self.max_checkpoint_bytes,
+            limits=self.payload_limits,
         )
         self._current_version = version
         return state
@@ -100,7 +138,7 @@ class CheckpointClient:
     def _load_index(self) -> dict[int, CheckpointMeta]:
         if self._kind == "local":
             assert self._root is not None
-            return _load_index(self._root)
+            return _load_index(self._root, max_bytes=self.max_index_bytes)
 
         assert self._base_url is not None
         try:
@@ -108,6 +146,8 @@ class CheckpointClient:
                 urljoin(self._base_url, "index.jsonl"),
                 auth_token=self.auth_token,
                 timeout_s=self.timeout_s,
+                max_bytes=self.max_index_bytes,
+                resource="checkpoint index",
             )
         except HTTPError as exc:
             if exc.code == 404:
@@ -119,14 +159,19 @@ class CheckpointClient:
         if self._kind == "local":
             assert self._root is not None
             path = _checkpoint_path(self._root, meta.path)
-            with open(path, "rb") as fh:
-                return fh.read()
+            return _read_file_bytes(
+                path,
+                max_bytes=self.max_checkpoint_bytes,
+                resource="checkpoint",
+            )
 
         assert self._base_url is not None
         return _http_get_bytes(
             _checkpoint_url(self._base_url, meta.path),
             auth_token=self.auth_token,
             timeout_s=self.timeout_s,
+            max_bytes=self.max_checkpoint_bytes,
+            resource="checkpoint",
         )
 
 
@@ -144,13 +189,13 @@ def _resolve_local_endpoint(endpoint: str) -> Path:
     raise ValueError(f"unsupported checkpoint registry endpoint scheme {parsed.scheme!r}")
 
 
-def _load_index(root: Path) -> dict[int, CheckpointMeta]:
+def _load_index(root: Path, *, max_bytes: int) -> dict[int, CheckpointMeta]:
     index_path = root / "index.jsonl"
     if not index_path.exists():
         return {}
 
-    with open(index_path, encoding="utf-8") as fh:
-        return _parse_index(fh)
+    payload = _read_file_bytes(index_path, max_bytes=max_bytes, resource="checkpoint index")
+    return _parse_index(payload.decode("utf-8").splitlines())
 
 
 def _parse_index(lines: Any) -> dict[int, CheckpointMeta]:
@@ -255,7 +300,14 @@ def _validate_sha256(value: str) -> None:
         raise ValueError("checkpoint sha256 must be 64 hex characters")
 
 
-def _http_get_bytes(url: str, *, auth_token: str | None, timeout_s: float) -> bytes:
+def _http_get_bytes(
+    url: str,
+    *,
+    auth_token: str | None,
+    timeout_s: float,
+    max_bytes: int,
+    resource: str,
+) -> bytes:
     headers = {}
     if auth_token is not None:
         headers["Authorization"] = f"Bearer {auth_token}"
@@ -263,9 +315,220 @@ def _http_get_bytes(url: str, *, auth_token: str | None, timeout_s: float) -> by
     if _bypass_proxy(url):
         opener = build_opener(ProxyHandler({}))
         with opener.open(request, timeout=timeout_s) as response:
-            return response.read()
+            return _read_http_response(response, max_bytes=max_bytes, resource=resource)
     with urlopen(request, timeout=timeout_s) as response:
-        return response.read()
+        return _read_http_response(response, max_bytes=max_bytes, resource=resource)
+
+
+def _read_http_response(response: Any, *, max_bytes: int, resource: str) -> bytes:
+    content_length = response.headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            declared_bytes = int(content_length, 10)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid {resource} Content-Length") from exc
+        if declared_bytes < 0:
+            raise ValueError(f"invalid {resource} Content-Length")
+        if declared_bytes > max_bytes:
+            raise ValueError(f"{resource} exceeds the {max_bytes}-byte limit")
+    return _read_limited(response, max_bytes=max_bytes, resource=resource)
+
+
+def _read_file_bytes(path: Path, *, max_bytes: int, resource: str) -> bytes:
+    if path.stat().st_size > max_bytes:
+        raise ValueError(f"{resource} exceeds the {max_bytes}-byte limit")
+    with open(path, "rb") as stream:
+        return _read_limited(stream, max_bytes=max_bytes, resource=resource)
+
+
+def _read_limited(stream: Any, *, max_bytes: int, resource: str) -> bytes:
+    output = BytesIO()
+    remaining = max_bytes
+    while True:
+        chunk = stream.read(min(_READ_CHUNK_BYTES, remaining + 1))
+        if not chunk:
+            return output.getvalue()
+        if not isinstance(chunk, bytes):
+            raise ValueError(f"{resource} stream returned non-byte data")
+        if len(chunk) > remaining:
+            raise ValueError(f"{resource} exceeds the {max_bytes}-byte limit")
+        output.write(chunk)
+        remaining -= len(chunk)
+
+
+def _load_checkpoint_payload(
+    payload: bytes,
+    *,
+    expected_model_state: Mapping[Any, Any] | None,
+    max_checkpoint_bytes: int,
+    limits: CheckpointPayloadLimits,
+) -> dict[str, object]:
+    _validate_checkpoint_archive(
+        payload,
+        max_checkpoint_bytes=max_checkpoint_bytes,
+        max_members=limits.max_tensors + 64,
+    )
+    with FakeTensorMode():
+        metadata_payload = torch.load(BytesIO(payload), map_location="meta", weights_only=True)
+    validate_checkpoint_payload(
+        metadata_payload,
+        expected_model_state=expected_model_state,
+        limits=limits,
+        check_finite=False,
+    )
+    return validate_checkpoint_payload(
+        torch.load(BytesIO(payload), map_location="cpu", weights_only=True),
+        expected_model_state=expected_model_state,
+        limits=limits,
+    )
+
+
+def _validate_checkpoint_archive(
+    payload: bytes,
+    *,
+    max_checkpoint_bytes: int,
+    max_members: int,
+) -> None:
+    expected_members = _validate_zip_directory(payload, max_members=max_members)
+    try:
+        with zipfile.ZipFile(BytesIO(payload)) as archive:
+            members = archive.infolist()
+            if len(members) != expected_members:
+                raise ValueError("checkpoint archive directory entry count is inconsistent")
+            names: set[str] = set()
+            pickle_member: zipfile.ZipInfo | None = None
+            total_size = 0
+            for member in members:
+                if member.filename in names:
+                    raise ValueError("checkpoint archive contains duplicate member names")
+                names.add(member.filename)
+                if member.flag_bits & 0x1:
+                    raise ValueError("checkpoint archive must not contain encrypted members")
+                if member.compress_type != zipfile.ZIP_STORED:
+                    raise ValueError("checkpoint archive must not contain compressed members")
+                if member.compress_size != member.file_size:
+                    raise ValueError("checkpoint archive member sizes are inconsistent")
+                total_size += member.file_size
+                if total_size > max_checkpoint_bytes:
+                    raise ValueError("checkpoint archive contents exceed the byte limit")
+                if member.filename == "data.pkl" or member.filename.endswith("/data.pkl"):
+                    if pickle_member is not None:
+                        raise ValueError("checkpoint archive contains multiple pickle records")
+                    pickle_member = member
+            if pickle_member is None:
+                raise ValueError("checkpoint archive is missing its pickle record")
+            if pickle_member.file_size > _MAX_PICKLE_BYTES:
+                raise ValueError("checkpoint pickle metadata exceeds the byte limit")
+            with archive.open(pickle_member) as stream:
+                pickle_payload = _read_limited(
+                    stream,
+                    max_bytes=_MAX_PICKLE_BYTES,
+                    resource="checkpoint pickle metadata",
+                )
+    except zipfile.BadZipFile as exc:
+        raise ValueError("checkpoint must use the bounded ZIP serialization format") from exc
+    _validate_pickle_opcodes(pickle_payload)
+
+
+def _validate_zip_directory(payload: bytes, *, max_members: int) -> int:
+    minimum_offset = max(0, len(payload) - 22 - 65_535)
+    search_end = len(payload)
+    eocd_offset = -1
+    while search_end > minimum_offset:
+        candidate = payload.rfind(_ZIP_EOCD_SIGNATURE, minimum_offset, search_end)
+        if candidate < 0:
+            break
+        if candidate + 22 <= len(payload):
+            comment_length = struct.unpack_from("<H", payload, candidate + 20)[0]
+            if candidate + 22 + comment_length == len(payload):
+                eocd_offset = candidate
+                break
+        search_end = candidate
+    if eocd_offset < 0:
+        raise ValueError("checkpoint must use the bounded ZIP serialization format")
+
+    (
+        _,
+        disk_number,
+        directory_disk,
+        disk_members,
+        total_members,
+        directory_size,
+        directory_offset,
+        _,
+    ) = struct.unpack_from("<4s4H2IH", payload, eocd_offset)
+    if disk_number != 0 or directory_disk != 0 or disk_members != total_members:
+        raise ValueError("checkpoint archive must not span multiple disks")
+    directory_boundary = eocd_offset
+    if total_members == 0xFFFF or directory_size == 0xFFFFFFFF or directory_offset == 0xFFFFFFFF:
+        (
+            disk_members,
+            total_members,
+            directory_size,
+            directory_offset,
+            directory_boundary,
+        ) = _read_zip64_directory(payload, eocd_offset=eocd_offset)
+        if disk_members != total_members:
+            raise ValueError("checkpoint archive must not span multiple disks")
+    if total_members == 0 or total_members > max_members:
+        raise ValueError("checkpoint archive contains too many members")
+    if directory_size > _MAX_ARCHIVE_DIRECTORY_BYTES:
+        raise ValueError("checkpoint archive directory exceeds the byte limit")
+    if directory_offset + directory_size > directory_boundary:
+        raise ValueError("checkpoint archive directory is invalid")
+    return total_members
+
+
+def _read_zip64_directory(payload: bytes, *, eocd_offset: int) -> tuple[int, int, int, int, int]:
+    locator_offset = eocd_offset - 20
+    if locator_offset < 0:
+        raise ValueError("checkpoint ZIP64 directory is missing")
+    locator_signature, directory_disk, zip64_offset, disk_count = struct.unpack_from(
+        "<4sIQI", payload, locator_offset
+    )
+    if (
+        locator_signature != _ZIP64_LOCATOR_SIGNATURE
+        or directory_disk != 0
+        or disk_count != 1
+        or zip64_offset + 56 > locator_offset
+    ):
+        raise ValueError("checkpoint ZIP64 directory is invalid")
+    (
+        signature,
+        record_size,
+        _,
+        _,
+        disk_number,
+        central_directory_disk,
+        disk_members,
+        total_members,
+        directory_size,
+        directory_offset,
+    ) = struct.unpack_from("<4sQ2H2I4Q", payload, zip64_offset)
+    if (
+        signature != _ZIP64_EOCD_SIGNATURE
+        or record_size < 44
+        or record_size > 1024
+        or zip64_offset + 12 + record_size != locator_offset
+        or disk_number != 0
+        or central_directory_disk != 0
+    ):
+        raise ValueError("checkpoint ZIP64 directory is invalid")
+    return disk_members, total_members, directory_size, directory_offset, zip64_offset
+
+
+def _validate_pickle_opcodes(payload: bytes) -> None:
+    try:
+        for count, _ in enumerate(pickletools.genops(payload), start=1):
+            if count > _MAX_PICKLE_OPCODES:
+                raise ValueError("checkpoint pickle metadata contains too many operations")
+    except (ValueError, struct.error) as exc:
+        raise ValueError("checkpoint pickle metadata is invalid") from exc
+
+
+def _validate_byte_limit(name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
 
 
 def _bypass_proxy(url: str) -> bool:
