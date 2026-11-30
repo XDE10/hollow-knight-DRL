@@ -264,6 +264,20 @@ def test_mod_tcp_server_drains_outbound_only_after_auth() -> None:
     assert server.index("if (authenticated)") < server.index("DrainOutbound(stream, sessionId);")
 
 
+def test_mod_tcp_server_uses_mutual_nonce_authentication() -> None:
+    root = Path(__file__).parents[2]
+    server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
+
+    assert "RandomNumberGenerator.Create()" in server
+    assert "new HMACSHA256(key)" in server
+    assert "ServerProofLabel" in server
+    assert "ClientProofLabel" in server
+    assert "AuthChallengePrefix" in server
+    assert "AuthResponsePrefix" in server
+    assert "FixedTimeEquals(suppliedProof, expectedProof)" in server
+    assert r'GetBytes("HKRL_AUTH\0")' not in server
+
+
 def test_mod_tcp_server_accepts_reconnect_after_half_closed_client() -> None:
     root = Path(__file__).parents[2]
     server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")

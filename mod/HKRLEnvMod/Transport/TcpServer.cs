@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -29,7 +30,13 @@ namespace HKRLEnvMod.Transport
     public sealed class TcpServer : IDisposable
     {
         private const int MaxFrameBytes = 16 * 1024 * 1024;
-        private static readonly byte[] AuthPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH\0");
+        private const int AuthNonceBytes = 32;
+        private const int AuthProofBytes = 32;
+        private static readonly byte[] AuthInitPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH_INIT\0");
+        private static readonly byte[] AuthChallengePrefix = Encoding.ASCII.GetBytes("HKRL_AUTH_CHALLENGE\0");
+        private static readonly byte[] AuthResponsePrefix = Encoding.ASCII.GetBytes("HKRL_AUTH_RESPONSE\0");
+        private static readonly byte[] ServerProofLabel = Encoding.ASCII.GetBytes("HKRL_SERVER_PROOF\0");
+        private static readonly byte[] ClientProofLabel = Encoding.ASCII.GetBytes("HKRL_CLIENT_PROOF\0");
 
         private readonly IPAddress _address;
         private readonly int _port;
@@ -173,6 +180,8 @@ namespace HKRLEnvMod.Transport
         {
             using var stream = client.GetStream();
             var authenticated = _authToken == null;
+            byte[]? clientNonce = null;
+            byte[]? serverNonce = null;
 
             while (_running && client.Connected)
             {
@@ -198,19 +207,55 @@ namespace HKRLEnvMod.Transport
                     return;
                 }
 
-                if (IsAuthFrame(payload))
+                if (!authenticated && clientNonce == null)
                 {
-                    authenticated = ValidateAuthFrame(payload);
-                    if (!authenticated)
+                    if (!TryReadAuthValue(
+                        payload,
+                        AuthInitPrefix,
+                        AuthNonceBytes,
+                        out byte[] receivedClientNonce))
                     {
                         return;
                     }
+
+                    clientNonce = receivedClientNonce;
+                    serverNonce = CreateNonce();
+                    byte[] serverProof = ComputeAuthProof(
+                        _authToken!,
+                        ServerProofLabel,
+                        clientNonce,
+                        serverNonce);
+                    WriteFrame(
+                        stream,
+                        JoinAuthFrame(AuthChallengePrefix, serverNonce, serverProof));
                     continue;
                 }
 
                 if (!authenticated)
                 {
-                    return;
+                    if (serverNonce == null
+                        || !TryReadAuthValue(
+                            payload,
+                            AuthResponsePrefix,
+                            AuthProofBytes,
+                            out byte[] suppliedProof))
+                    {
+                        return;
+                    }
+
+                    byte[] expectedProof = ComputeAuthProof(
+                        _authToken!,
+                        ClientProofLabel,
+                        clientNonce!,
+                        serverNonce);
+                    authenticated = FixedTimeEquals(suppliedProof, expectedProof);
+                    clientNonce = null;
+                    serverNonce = null;
+                    if (!authenticated)
+                    {
+                        return;
+                    }
+                    continue;
                 }
 
                 InboundRequests.Enqueue(new QueuedFrame(sessionId, payload));
@@ -270,45 +315,103 @@ namespace HKRLEnvMod.Transport
             return ReadExact(stream, payload, payload.Length) ? payload : null;
         }
 
-        private bool ValidateAuthFrame(byte[] payload)
+        private static byte[] CreateNonce()
         {
-            if (_authToken == null)
+            var nonce = new byte[AuthNonceBytes];
+            using (RandomNumberGenerator random = RandomNumberGenerator.Create())
             {
-                return true;
+                random.GetBytes(nonce);
+            }
+            return nonce;
+        }
+
+        private static byte[] ComputeAuthProof(
+            string authToken,
+            byte[] label,
+            byte[] clientNonce,
+            byte[] serverNonce)
+        {
+            byte[] key = Encoding.UTF8.GetBytes(authToken);
+            var message = new byte[label.Length + clientNonce.Length + serverNonce.Length];
+            Buffer.BlockCopy(label, 0, message, 0, label.Length);
+            Buffer.BlockCopy(clientNonce, 0, message, label.Length, clientNonce.Length);
+            Buffer.BlockCopy(
+                serverNonce,
+                0,
+                message,
+                label.Length + clientNonce.Length,
+                serverNonce.Length);
+            try
+            {
+                using var hmac = new HMACSHA256(key);
+                return hmac.ComputeHash(message);
+            }
+            finally
+            {
+                Array.Clear(key, 0, key.Length);
+                Array.Clear(message, 0, message.Length);
+            }
+        }
+
+        private static byte[] JoinAuthFrame(byte[] prefix, byte[] first, byte[] second)
+        {
+            var payload = new byte[prefix.Length + first.Length + second.Length];
+            Buffer.BlockCopy(prefix, 0, payload, 0, prefix.Length);
+            Buffer.BlockCopy(first, 0, payload, prefix.Length, first.Length);
+            Buffer.BlockCopy(second, 0, payload, prefix.Length + first.Length, second.Length);
+            return payload;
+        }
+
+        private static bool TryReadAuthValue(
+            byte[] payload,
+            byte[] prefix,
+            int valueLength,
+            out byte[] value)
+        {
+            if (payload.Length != prefix.Length + valueLength)
+            {
+                value = Array.Empty<byte>();
+                return false;
             }
 
-            byte[] expected = Encoding.UTF8.GetBytes(_authToken);
-            int suppliedLength = payload.Length - AuthPrefix.Length;
-            int difference = suppliedLength ^ expected.Length;
-            int compareLength = Math.Max(suppliedLength, expected.Length);
+            for (var i = 0; i < prefix.Length; i++)
+            {
+                if (payload[i] != prefix[i])
+                {
+                    value = Array.Empty<byte>();
+                    return false;
+                }
+            }
+
+            value = new byte[valueLength];
+            Buffer.BlockCopy(payload, prefix.Length, value, 0, valueLength);
+            return true;
+        }
+
+        private static bool FixedTimeEquals(byte[] supplied, byte[] expected)
+        {
+            int difference = supplied.Length ^ expected.Length;
+            int compareLength = Math.Max(supplied.Length, expected.Length);
             for (var i = 0; i < compareLength; i++)
             {
-                byte supplied = i < suppliedLength
-                    ? payload[AuthPrefix.Length + i]
-                    : (byte)0;
-                byte wanted = i < expected.Length ? expected[i] : (byte)0;
-                difference |= supplied ^ wanted;
+                byte suppliedByte = i < supplied.Length ? supplied[i] : (byte)0;
+                byte expectedByte = i < expected.Length ? expected[i] : (byte)0;
+                difference |= suppliedByte ^ expectedByte;
             }
 
             return difference == 0;
         }
 
-        private static bool IsAuthFrame(byte[] payload)
+        private static void WriteFrame(Stream stream, byte[] payload)
         {
-            if (payload.Length < AuthPrefix.Length)
+            byte[] header = BitConverter.GetBytes(payload.Length);
+            if (!BitConverter.IsLittleEndian)
             {
-                return false;
+                Array.Reverse(header);
             }
 
-            for (var i = 0; i < AuthPrefix.Length; i++)
-            {
-                if (payload[i] != AuthPrefix[i])
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            stream.Write(header, 0, header.Length);
+            stream.Write(payload, 0, payload.Length);
         }
 
         private static bool ReadExact(Stream stream, byte[] buffer, int length)

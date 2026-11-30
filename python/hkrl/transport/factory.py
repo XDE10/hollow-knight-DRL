@@ -56,9 +56,9 @@ def _env_transport_auth_token(
 
     The mod enables TCP auth whenever its ``HKRL_AUTH_TOKEN`` environment
     variable is set, independently of the Python train config used by local
-    smoke/training scripts. Sending an auth preface is harmless when mod auth is
-    disabled, so env clients opportunistically send a non-empty configured token
-    even when ``security.require_token`` is false.
+    smoke/training scripts. Env clients therefore use any non-empty configured
+    token for the mutual challenge-response even when
+    ``security.require_token`` is false.
     """
     if config.security.require_token:
         return resolve_auth_token(config, environ)
