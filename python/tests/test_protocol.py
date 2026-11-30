@@ -324,14 +324,15 @@ def test_mod_enforces_policy_capability_boundary() -> None:
     assert "_actions.Apply(DecodedAction.Noop)" in controller
 
 
-def test_tcp_frame_limit_matches_mod_server() -> None:
+def test_tcp_frame_limits_match_directional_needs() -> None:
     from hkrl.transport.tcp import MAX_FRAME_BYTES
 
     root = Path(__file__).parents[2]
     server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
 
     assert MAX_FRAME_BYTES == 1 * 1024 * 1024
-    assert "MaxFrameBytes = 1 * 1024 * 1024" in server
+    assert "MaxResponseFrameBytes = 1 * 1024 * 1024" in server
+    assert "MaxRequestFrameBytes = 64 * 1024" in server
 
 
 def test_mod_tcp_server_drains_outbound_only_after_auth() -> None:
@@ -358,10 +359,39 @@ def test_mod_tcp_server_clears_connection_queues_between_clients() -> None:
     server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
 
     assert "ClearConnectionQueues();" in server
-    assert "InboundRequests.TryDequeue" in server
-    assert "OutboundResponses.TryDequeue" in server
+    assert "_inboundRequests.Clear();" in server
+    assert "_outboundResponses.Clear();" in server
+    assert "_pendingInboundBytes = 0;" in server
+    assert "_pendingOutboundBytes = 0;" in server
     assert server.index("ConfigureClient(client);") < server.index("ClearConnectionQueues();")
     assert server.index("ClearConnectionQueues();") < server.index("_client = client;")
+
+
+def test_mod_tcp_server_bounds_queued_protocol_work() -> None:
+    root = Path(__file__).parents[2]
+    server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
+    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
+
+    assert "MaxPendingInboundFrames = 8" in server
+    assert "MaxPendingInboundBytes = MaxPendingInboundFrames * MaxRequestFrameBytes" in server
+    assert "MaxPendingOutboundFrames = 8" in server
+    assert "MaxPendingOutboundBytes = MaxResponseFrameBytes + sizeof(int)" in server
+    assert "if (!TryEnqueueInbound" in server
+    assert "if (!TryEnqueueOutbound" in server
+    assert "DisconnectClient(sessionId);" in server
+    assert "MaxRequestsPerTick = 4" in controller
+    assert "processed < MaxRequestsPerTick" in controller
+    assert "_server.DisconnectSession(frame.SessionId);" in controller
+
+
+def test_mod_tcp_server_rejects_reauthentication_queue_bypass() -> None:
+    root = Path(__file__).parents[2]
+    server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
+
+    auth_branch = server.split("if (IsAuthFrame(payload))", 1)[1]
+    assert "if (authenticated)" in auth_branch
+    assert auth_branch.index("if (authenticated)") < auth_branch.index("return;")
+    assert "TryEnqueueInbound" not in auth_branch.split("return;", 1)[0]
 
 
 def test_mod_step_controller_cancels_repeated_steps_after_reconnect() -> None:

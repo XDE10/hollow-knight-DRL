@@ -15,6 +15,8 @@ namespace HKRLEnvMod.Env
     /// </summary>
     public sealed class StepController : IDisposable
     {
+        private const int MaxRequestsPerTick = 4;
+
         private readonly TcpServer _server;
         private readonly ActionApplier _actions;
         private readonly RewardEventBuffer _rewards;
@@ -151,13 +153,22 @@ namespace HKRLEnvMod.Env
 
         private void UnscaledTickCore()
         {
-            if (!_server.InboundRequests.TryPeek(out var frame)
+            if (!_server.TryPeekRequest(out var frame)
                 || !_server.IsCurrentSession(frame.SessionId))
             {
                 return;
             }
 
-            var request = MessageCodec.DecodeStepRequest(frame.Payload);
+            DecodedStepRequest request;
+            try
+            {
+                request = MessageCodec.DecodeStepRequest(frame.Payload);
+            }
+            catch (System.Exception)
+            {
+                _server.DisconnectSession(frame.SessionId);
+                throw;
+            }
             if (!CanWakeSimulation(request.Command))
             {
                 return;
@@ -414,7 +425,9 @@ namespace HKRLEnvMod.Env
         private PendingRequest? DrainLatestRequest()
         {
             PendingRequest? latest = null;
-            while (_server.InboundRequests.TryDequeue(out var frame))
+            for (var processed = 0;
+                processed < MaxRequestsPerTick && _server.TryDequeueRequest(out var frame);
+                processed++)
             {
                 try
                 {
