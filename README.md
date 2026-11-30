@@ -102,6 +102,8 @@ python scripts/sisters/eval_parallel.py \
 
 建议先用 `--mode smoke --workers 1` 验证一局。多个并行批次应使用独立的 `--run-dir`。有多个存档时使用 `--save-slot N`。需要图形模式时安装 `xvfb-run`。
 
+CPU 核数少时，可用 `--startup-stagger SECONDS` 错开各进程的首次启动，减少同时加载 Unity 和存档时的资源争用。
+
 训练入口包含离线 IQL、世界模型训练和在线 PPO。重现历史训练需要原始回放、审计元数据及初始 checkpoint。当前 Release 提供推理模型和世界模型，尚未发布其余训练输入。命令行参数可通过以下命令查看：
 
 ```bash

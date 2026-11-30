@@ -190,6 +190,7 @@ def run_single_episode(
     slot_name: str = "",
     allow_eval_radiant: bool = False,
     save_slot: int | None = None,
+    startup_stagger: float | None = None,
 ) -> dict[str, Any]:
     folder_slug = f"{seed}-{slot_name}-policy" if slot_name else f"{seed}-policy"
     base = run_dir / f"games/{folder_slug}"
@@ -309,9 +310,10 @@ def run_single_episode(
         else:
             cmd = ["xvfb-run", "--auto-servernum", "-s", "-screen 0 384x216x24 -ac +extension GLX +render -noreset -nolisten tcp", *game_args]
 
-        t0 = time.monotonic()
         if attempt == 1 and lane_id > 0:
-            time.sleep(min(lane_id * 0.25, 8.0))
+            delay = min(lane_id * 0.25, 8.0) if startup_stagger is None else lane_id * startup_stagger
+            time.sleep(delay)
+        t0 = time.monotonic()
         game_proc_log = ep_dir / "game_proc.log"
         with game_proc_log.open("wb") as gplog:
             proc = subprocess.Popen(
@@ -522,6 +524,7 @@ def run_parallel_cohort(
     p1_only: bool = False,
     allow_eval_radiant: bool = False,
     save_slot: int | None = None,
+    startup_stagger: float | None = None,
 ) -> list[dict[str, Any]]:
     game_root, repo_root = game_root.resolve(), repo_root.resolve()
     observe_script, actor_bin, run_dir = observe_script.resolve(), actor_bin.resolve(), run_dir.resolve()
@@ -541,7 +544,7 @@ def run_parallel_cohort(
     def lane_worker(lane_id: int, lane_seeds: list[int]) -> list[dict[str, Any]]:
         nonlocal losses, stop_early
         out: list[dict[str, Any]] = []
-        for s in lane_seeds:
+        for index, s in enumerate(lane_seeds):
             if stop_early:
                 break
             r = run_single_episode(
@@ -565,6 +568,7 @@ def run_parallel_cohort(
                 p1_only=p1_only,
                 allow_eval_radiant=allow_eval_radiant,
                 save_slot=save_slot,
+                startup_stagger=startup_stagger if index == 0 else 0.0,
             )
             out.append(r)
             dt = r["damage_taken"]
@@ -697,6 +701,7 @@ def main() -> None:
     ap.add_argument("--first-seed", type=int, default=10845201)
     ap.add_argument("--episodes", type=int, default=8)
     ap.add_argument("--workers", type=int, default=0, help="0 = auto-size to CPU cores")
+    ap.add_argument("--startup-stagger", type=float, help="Seconds between initial worker launches")
     ap.add_argument("--nographics", action="store_true")
     ap.add_argument("--no-batchmode", action="store_true")
     ap.add_argument("--soft-gl", action="store_true")
@@ -711,6 +716,8 @@ def main() -> None:
         ap.error("--game-root must contain hollow_knight.x86_64")
     if args.episodes < 1 or args.workers < 0 or args.max_attempts < 1:
         ap.error("--episodes and --max-attempts must be positive, and --workers must be nonnegative")
+    if args.startup_stagger is not None and not 0 <= args.startup_stagger < float("inf"):
+        ap.error("--startup-stagger must be finite and nonnegative")
     if not args.nographics and not shutil.which("xvfb-run"):
         ap.error("Install xvfb-run or pass --nographics")
     actor_bin = ensure_default_model(args.actor_bin)
@@ -747,6 +754,7 @@ def main() -> None:
         max_attempts=args.max_attempts,
         p1_only=args.p1_only,
         save_slot=args.save_slot,
+        startup_stagger=args.startup_stagger,
     )
 
 
