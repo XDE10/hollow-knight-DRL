@@ -1,14 +1,21 @@
-# 参与 HKRL 开发
+# Contributing · 贡献指南
 
-提交问题时，请写明操作系统、游戏和 Modding API 版本、仓库提交或 Release 版本、最短复现命令，以及相关日志片段。请先从日志中移除账号信息、访问令牌和本机私人路径。安全问题的报告方式见 [SECURITY.md](SECURITY.md)。
-
-提交修改前，按 [安装手册](../src/docs/setup_guide.md) 配置环境，在 `src/` 目录运行以下检查：
+Follow [English](../README.md) or [简体中文](../README.zh-CN.md) to set up the project. In `src/`, run:
 
 ```bash
 python -m pip install -e './python[dev]'
 python -m pytest python/tests
 ```
 
-修改协议或 C# Mod 时，安装 `flatc 23.5.26` 和 .NET 8 SDK，在 Bash 中运行 `make check` 和 `bash scripts/build_mod_ci.sh`。
+For protocol or Mod changes, install .NET 8 SDK and `flatc 23.5.26`, then run `make check` and `bash scripts/build_mod_ci.sh`. To build against your game instead of the CI stubs:
 
-在 PR 中说明行为变更和验证方式。大型训练产物请通过独立存储分享，并说明数据来源与使用条件。
+```bash
+make gen-schema-cs
+dotnet build mod/HKRLEnvMod/HKRLEnvMod.csproj -c Release \
+  -p:HollowKnightManaged="/path/to/Hollow Knight/hollow_knight_Data/Managed"
+python scripts/install_mod.py --dll mod/HKRLEnvMod/bin/Release/HKRLEnvMod.dll
+```
+
+For issues and pull requests, include your environment, reproduction steps and relevant output. Remove secrets and personal paths before sharing. Report vulnerabilities privately using the [security policy](SECURITY.md).
+
+上面的命令在 `src/` 中执行。修改协议或 Mod 时请跑完整检查。提交议题或 PR 时说明环境、复现步骤与验证结果，分享日志前移除私人路径和凭据。安全问题请按 [安全政策](SECURITY.md) 私下报告。

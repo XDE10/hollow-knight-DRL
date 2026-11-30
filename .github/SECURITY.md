@@ -1,5 +1,5 @@
-# 安全问题报告
+# Security policy · 安全政策
 
-请通过 [GitHub 私密漏洞报告](https://github.com/XDE10/hollow-knight-DRL/security/advisories/new) 联系维护者。报告中请写明受影响的提交或 Release、操作系统、影响范围和最小复现步骤。请先删除真实令牌、账号信息和私人路径。
+Report vulnerabilities via [GitHub private vulnerability reporting](https://github.com/XDE10/hollow-knight-DRL/security/advisories/new). Include the affected version, impact and minimal reproduction steps. Remove private information and credentials. Use [Issues](https://github.com/XDE10/hollow-knight-DRL/issues) for ordinary bugs.
 
-维护者会在有修复方案后与报告人协调公开时机。普通使用问题和功能错误可通过 [Issues](https://github.com/XDE10/hollow-knight-DRL/issues) 提交。
+请通过 [GitHub 私密漏洞报告](https://github.com/XDE10/hollow-knight-DRL/security/advisories/new) 提交受影响版本、影响范围和最短复现步骤，并移除私人信息和凭据。普通问题请提交 [议题](https://github.com/XDE10/hollow-knight-DRL/issues)。

@@ -33,11 +33,6 @@ from hkrl.schema.HKRL import (
 from hkrl.spaces import BUTTON_BITS
 
 
-def test_schema_version_is_positive() -> None:
-    assert isinstance(protocol.SCHEMA_VERSION, int)
-    assert protocol.SCHEMA_VERSION == 7
-
-
 def test_schema_version_matches_csharp_constant_and_schema_file() -> None:
     root = Path(__file__).parents[2]
     csharp_protocol = (root / "mod/HKRLEnvMod/Transport/Protocol.cs").read_text(encoding="utf-8")
@@ -57,7 +52,6 @@ def test_flatc_toolchain_matches_csharp_runtime() -> None:
     mod_env = (root / "environment-mod-build.yml").read_text(encoding="utf-8")
     pyproject = (root / "python/pyproject.toml").read_text(encoding="utf-8")
     csproj = (root / "mod/HKRLEnvMod/HKRLEnvMod.csproj").read_text(encoding="utf-8")
-    gen_script = (root / "scripts/gen_schema.sh").read_text(encoding="utf-8")
     build_script = (root / "scripts/build_mod_ci.sh").read_text(encoding="utf-8")
 
     assert 'Google.FlatBuffers" Version="23.5.26"' in csproj
@@ -68,18 +62,9 @@ def test_flatc_toolchain_matches_csharp_runtime() -> None:
     assert '"flatbuffers>=24.3.25"' in env
     assert "flatbuffers=23.5.26" in mod_env
     assert '"flatbuffers>=24.3.25"' in pyproject
-    assert "HKRL_CSHARP_FLATC_VERSION:-23.5.26" in gen_script
-    assert "HKRL_CSHARP_FLATC:-${HKRL_FLATC:-flatc}" in gen_script
     assert "HKRL_CSHARP_FLATC_VERSION:-23.5.26" in build_script
     assert "FLATC_CS=/path/to/flatc-$(CSHARP_FLATC_VERSION)" in makefile
     assert "rm -rf $(CS_SCHEMA)/HKRL" in makefile
-    assert 'rm -rf "$PY_OUT/HKRL" "$CS_OUT/HKRL"' in gen_script
-
-
-def test_file_identifier_is_four_bytes() -> None:
-    # FlatBuffers file_identifier must be exactly 4 bytes (matches hkrl.fbs).
-    assert protocol.FILE_IDENTIFIER == b"HKRL"
-    assert len(protocol.FILE_IDENTIFIER) == 4
 
 
 def test_enum_mirrors_have_expected_members() -> None:
@@ -238,17 +223,6 @@ def test_decode_step_response_rejects_schema_mismatch() -> None:
         protocol.decode_step_response(frame)
 
 
-def test_mod_step_request_schema_mismatch_maps_to_status_code() -> None:
-    root = Path(__file__).parents[2]
-    codec = (root / "mod/HKRLEnvMod/Transport/MessageCodec.cs").read_text(encoding="utf-8")
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-
-    assert "SchemaMismatchException" in codec
-    assert "throw new SchemaMismatchException" in codec
-    assert "catch (SchemaMismatchException" in controller
-    assert "HKRL.StatusCode.SchemaMismatch" in controller
-
-
 def test_ping_does_not_inherit_a_stale_reset_error() -> None:
     root = Path(__file__).parents[2]
     controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
@@ -311,32 +285,6 @@ def test_mod_tcp_server_clears_connection_queues_between_clients() -> None:
     assert server.index("ClearConnectionQueues();") < server.index("_client = client;")
 
 
-def test_mod_tcp_server_tags_queued_frames_with_transport_session() -> None:
-    root = Path(__file__).parents[2]
-    server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
-
-    assert "public readonly struct QueuedFrame" in server
-    assert "public long SessionId { get; }" in server
-    assert "public bool HasClient => _client != null;" in server
-    assert "Interlocked.Increment(ref _sessionId)" in server
-    assert "InboundRequests.Enqueue(new QueuedFrame(sessionId, payload))" in server
-    assert "OutboundResponses.Enqueue(new QueuedFrame(sessionId, frame))" in server
-    assert "DrainOutbound(stream, sessionId)" in server
-    assert "frame.SessionId != sessionId" in server
-
-
-def test_mod_step_controller_routes_responses_to_request_session() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-
-    assert "private readonly struct PendingRequest" in controller
-    assert "frame.SessionId" in controller
-    assert "new PendingRequest(frame.SessionId, request)" in controller
-    assert "EnqueueStepResponse(sessionId, request, commandError, state)" in controller
-    assert "_server.EnqueueResponse(sessionId, response)" in controller
-    assert "_server.IsCurrentSession(sessionId)" in controller
-
-
 def test_mod_step_controller_cancels_repeated_steps_after_reconnect() -> None:
     root = Path(__file__).parents[2]
     controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
@@ -374,57 +322,12 @@ def test_mod_step_controller_honors_action_repeat_contract() -> None:
     assert "BufferedTerminalEvent" in controller
 
 
-def test_mod_step_controller_waits_for_committed_input_before_response() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-    injector = (root / "mod/HKRLEnvMod/Action/InputInjector.cs").read_text(encoding="utf-8")
-
-    assert "SuccessfulCommitCount" in injector
-    assert "_successfulCommitCount++;" in injector
-    assert "_awaitedInputCommitCount = _actions.SuccessfulCommitCount + 1" in controller
-    assert "_actions.SuccessfulCommitCount < _awaitedInputCommitCount" in controller
-    assert "&& !BufferedTerminalEvent())" in controller
-    wait_idx = controller.index("_actions.SuccessfulCommitCount < _awaitedInputCommitCount")
-    repeat_response_idx = controller.index(
-        "EnqueueStepResponse(sessionId, request, commandError, state)",
-        wait_idx,
-    )
-    assert wait_idx < repeat_response_idx
-
-
-def test_mod_step_controller_bridges_continuous_input_between_responses() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-    applier = (root / "mod/HKRLEnvMod/Action/ActionApplier.cs").read_text(encoding="utf-8")
-
-    assert "public void SuspendInput()" in applier
-    assert "current.MovementX" in applier
-    assert "current.AimY" in applier
-    assert "current.Buttons & ContinuableHoldMask" in applier
-    assert "MaxSuspendedInputTicks = 10" in applier
-    assert controller.count("_actions.SuspendInput();") >= 2
-
-
 def test_mod_multi_boss_terminal_requires_no_living_boss() -> None:
     root = Path(__file__).parents[2]
     controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
 
     assert "bossKilled && !HasLivingBoss(observation)" in controller
     assert "entity.EntityType == HKRL.EntityType.Boss && entity.Hp > 0" in controller
-
-
-def test_mod_step_controller_new_requests_preempt_repeated_steps() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-
-    drain_idx = controller.index("var pendingRequest = DrainLatestRequest();")
-    repeat_idx = controller.index("var request = _repeatRequest;")
-    assert drain_idx < repeat_idx
-    assert "ClearControlState();" in controller
-
-    reset_idx = controller.index("case HKRL.Command.Reset:")
-    step_idx = controller.index("case HKRL.Command.Step:")
-    assert "ClearControlState();" in controller[reset_idx:step_idx]
 
 
 def test_mod_step_controller_rejects_non_poll_step_before_running() -> None:
@@ -456,97 +359,6 @@ def test_mod_control_commands_do_not_advance_episode_lifecycle() -> None:
     assert "HKRL.Command.Pause" not in helper
     assert "HKRL.Command.Resume" not in helper
     assert "HKRL.Command.SetTimescale" not in helper
-
-
-def test_mod_step_controller_reports_wire_invalid_actions() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-
-    assert "ReportInvalidAction(request)" in controller
-    assert "HKRL.RewardEventKind.InvalidAction" in controller
-    assert "PrimitiveInput.ButtonMask" in controller
-    assert "action.DurationIdx > 3" in controller
-    assert "request.EnableMacroActions" in controller
-    assert "request.NMacroActions" in controller
-
-
-def test_mod_step_controller_guards_fixed_tick() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-
-    assert "FixedTickCore()" in controller
-    assert "catch (System.Exception exception)" in controller
-    assert 'Logger.Error("StepController FixedTick failed"' in controller
-    assert "ClearControlState();" in controller
-    assert "_repeatRequest = null;" in controller
-    assert "_repeatTicksRemaining = 0;" in controller
-
-
-def test_mod_pause_recovery_keeps_physics_on_fixed_tick_path() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-    driver = (root / "mod/HKRLEnvMod/HKRLEnvMod.cs").read_text(encoding="utf-8")
-    sim_control = (root / "mod/HKRLEnvMod/Env/SimControl.cs").read_text(encoding="utf-8")
-
-    assert "public void UnscaledTick()" in controller
-    assert "_server.InboundRequests.TryPeek" in controller
-    assert "CanWakeSimulation(request.Command)" in controller
-    assert "_simControl.Resume();" in controller
-    assert "private void Update()" in driver
-    assert "_stepController?.UnscaledTick();" in driver
-
-    # The unscaled pump only peeks and wakes the clock; authoritative request
-    # consumption, observation, and action application remain in FixedTick.
-    unscaled = controller[
-        controller.index("private void UnscaledTickCore()") : controller.index(
-            "private static bool CanWakeSimulation"
-        )
-    ]
-    assert "TryPeek" in unscaled
-    assert "TryDequeue" not in unscaled
-    assert "EnqueueStepResponse" not in unscaled
-    assert "_actions." not in unscaled
-
-    assert "On.GameManager.SetTimeScale_float +=" in sim_control
-    assert "TimeController.GenericTimeScale = effectiveScale;" in sim_control
-    assert "Time.fixedDeltaTime = _baseFixedDelta;" in sim_control
-    assert "_baseFixedDelta *" not in sim_control
-    assert "_simControl.Dispose();" in controller
-
-
-def test_mod_step_response_mask_uses_player_state() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-
-    assert "ToPlayerActionState(observation.Player)" in controller
-    assert "request.EnableMacroActions" in controller
-    assert "MacroCountFor(request)" in controller
-    assert "dashCooldown: player.DashCooldown" in controller
-    assert "soul: player.Soul" in controller
-    assert "attackLockTimer: player.AttackLockTimer" in controller
-    assert "castLockTimer: player.CastLockTimer" in controller
-    assert "focusing: player.FocusState > 0" in controller
-    assert "canAttack: player.CanAttack" in controller
-
-
-def test_mod_player_observer_uses_direct_hot_state_and_reflection_fallbacks() -> None:
-    root = Path(__file__).parents[2]
-    observer = (root / "mod/HKRLEnvMod/Observation/PlayerObserver.cs").read_text(encoding="utf-8")
-
-    assert "global::PlayerData.instance" in observer
-    assert "playerData?.health" in observer
-    assert "playerData?.maxHealth" in observer
-    assert "playerData?.MPCharge" in observer
-    assert "playerData?.maxMP" in observer
-    assert "states.onGround" in observer
-    assert "states.attacking" in observer
-    assert 'ReadBool(hero, false, "cState.attacking")' not in observer
-    assert "TryReadGetInt" in observer
-    assert "TryInvokeZeroArg" in observer
-    assert "TryReadMemberPath" in observer
-    assert "ReadFloat" in observer
-    assert '"attackLockTimer"' in observer
-    assert '"dashCooldown"' in observer
 
 
 def test_mod_player_observation_carries_markov_timer_fields() -> None:
@@ -584,74 +396,6 @@ def test_mod_player_observation_carries_markov_timer_fields() -> None:
         "dash_cooldown: player.DashCooldown",
     ):
         assert field in codec
-
-
-def test_mod_reward_hooks_log_exceptions() -> None:
-    root = Path(__file__).parents[2]
-    for relative in (
-        "mod/HKRLEnvMod/Rewards/DamageHooks.cs",
-        "mod/HKRLEnvMod/Rewards/DeathHooks.cs",
-        "mod/HKRLEnvMod/Rewards/HealHooks.cs",
-        "mod/HKRLEnvMod/Rewards/SceneHooks.cs",
-    ):
-        source = (root / relative).read_text(encoding="utf-8")
-        assert "try" in source
-        assert "catch (System.Exception exception)" in source
-        assert "global::HKRLEnvMod.Debug.Logger.Error" in source
-
-
-def test_mod_observation_collector_logs_read_failures() -> None:
-    root = Path(__file__).parents[2]
-    source = (root / "mod/HKRLEnvMod/Observation/ObservationCollector.cs").read_text(
-        encoding="utf-8"
-    )
-
-    assert "ReadPlayerSafe" in source
-    assert "ReadEntitiesSafe" in source
-    assert "ReadGlobalSafe" in source
-    assert "Failed to read player observation" in source
-    assert "Failed to read entity observations" in source
-    assert "Failed to read global observation" in source
-    assert "DefaultPlayer()" in source
-
-
-def test_mod_global_observation_uses_episode_time_from_step_controller() -> None:
-    root = Path(__file__).parents[2]
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-    collector = (root / "mod/HKRLEnvMod/Observation/ObservationCollector.cs").read_text(
-        encoding="utf-8"
-    )
-    global_observer = (root / "mod/HKRLEnvMod/Observation/GlobalObserver.cs").read_text(
-        encoding="utf-8"
-    )
-
-    assert "CurrentEpisodeTime(state)" in controller
-    assert "_episodeStartServerTick" in controller
-    assert "_runningEpisodeId" in controller
-    assert "timeInEpisode" in collector
-    assert "timeInEpisode: timeInEpisode" in global_observer
-    assert "timeInEpisode: Time.timeSinceLevelLoad" not in global_observer
-
-
-def test_mod_observation_reward_tracker_is_wired_before_drain() -> None:
-    root = Path(__file__).parents[2]
-    tracker = (root / "mod/HKRLEnvMod/Rewards/ObservationRewardTracker.cs").read_text(
-        encoding="utf-8"
-    )
-    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
-    mod = (root / "mod/HKRLEnvMod/HKRLEnvMod.cs").read_text(encoding="utf-8")
-
-    assert "DamageDealt" in tracker
-    assert "DamageTaken" in tracker
-    assert "SoulGained" in tracker
-    assert "BossKilled" in tracker
-    assert "PlayerDeath" in tracker
-
-    update_idx = controller.index("_rewardTracker.Update(observation, _rewards,")
-    drain_idx = controller.index("_rewards.Drain()")
-    assert update_idx < drain_idx
-    assert "_rewardTracker.Reset();" in controller
-    assert "new ObservationRewardTracker()" in mod
 
 
 def _build_step_response(

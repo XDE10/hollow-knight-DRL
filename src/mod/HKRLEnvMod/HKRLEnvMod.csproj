@@ -4,7 +4,7 @@
 
     <!--
       HKRLEnvMod — Hollow Knight environment-server mod (HK Modding API).
-      See docs/setup_guide.md for installation and build instructions.
+      See README.md and .github/CONTRIBUTING.md at the repository root.
     -->
 
     <PropertyGroup>

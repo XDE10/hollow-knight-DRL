@@ -1,6 +1,6 @@
 """hkrl — Hollow Knight reinforcement learning package.
 
-Layout (see ../../../README.md and ../../docs/setup_guide.md):
+Layout (see ../../../README.md):
 
     protocol      wire constants + (de)serialization helpers over schema/hkrl.fbs
     transport/    pluggable Transport (tcp, shared_memory)
@@ -9,12 +9,11 @@ Layout (see ../../../README.md and ../../docs/setup_guide.md):
     reward        RewardEvent[] -> scalar (config-weighted)
     wrappers      observation tiers, normalization, frame ops
     models/       encoders, entity attention, recurrent ActorCritic, heads
-    training/     PPO / RecurrentPPO / APPO, rollout buffers, GAE
+    training/     PPO / RecurrentPPO, rollout buffers, GAE
     worker/       GameWorker, checkpoint client
-    learner/      learner server, checkpoint registry
-    coordinator/  worker management, task sampling, curriculum
-    eval/         evaluator, scripted policies
-    utils/        config, logging, metrics, seeding, registry
+    learner/      checkpoint registry and payloads
+    eval/         scripted policies
+    utils/        config, logging, seeding, registry
 """
 
 from __future__ import annotations

@@ -221,7 +221,7 @@ def run_episodes(
         if not wait_for_port(eff_port, proc, timeout_s=90.0):
             raise RuntimeError(
                 f"Hollow Knight did not listen on 127.0.0.1:{eff_port} (exit={proc.poll()}). "
-                "Verify HK Modding API + HKRLEnvMod.dll are installed (see docs/setup_guide.md)."
+                "Verify HK Modding API + HKRLEnvMod.dll are installed (see README.md)."
             )
 
         game = HKRLEnv(make_transport(cfg, port=eff_port, environ=env_vars), task, step_timeout_s=20.0)

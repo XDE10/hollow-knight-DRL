@@ -1,7 +1,5 @@
-# 社区行为准则
+# Code of conduct · 行为准则
 
-请尊重其他参与者，集中讨论代码、实验和证据，并以具体、可执行的方式提出意见。欢迎不同经验背景、语言和观点的贡献者。
+Treat participants with respect and discuss the work. Harassment, threats, discrimination, personal attacks, and disclosure of private information are prohibited. Use GitHub's reporting tools to report violations. Maintainers may remove abusive content or restrict participation.
 
-禁止骚扰、威胁、歧视、人身攻击、公开他人私密信息，以及在被要求停止后继续进行不受欢迎的接触。本准则适用于仓库的议题、拉取请求及其他项目交流空间。
-
-如遇违规，可使用 GitHub 的内容举报功能。仓库维护者可以删除违规内容、限制参与或封禁账号，并尽量保护报告人的隐私。
+请尊重参与者，围绕项目本身讨论。禁止骚扰、威胁、歧视、人身攻击和公开私人信息。可通过 GitHub 举报违规，维护者可删除违规内容或限制参与。

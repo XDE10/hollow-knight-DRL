@@ -257,7 +257,7 @@ def mod_install_path(game_root: Path) -> Path:
     if not (managed / "MMHOOK_Assembly-CSharp.dll").is_file():
         raise FileNotFoundError(
             f"Modding API is missing in {managed}. Install it with Lumafly first "
-            "(see docs/setup_guide.md)."
+            "(see README.md)."
         )
     return managed / "Mods/HKRLEnvMod/HKRLEnvMod.dll"
 
