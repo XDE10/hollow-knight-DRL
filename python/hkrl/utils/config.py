@@ -22,7 +22,6 @@ from hkrl.spaces import (
     PLAYER_FEATURE_DIMS,
 )
 
-
 # Resource ceilings apply before config values reach NumPy, Torch, queue, or
 # worker constructors. Aggregate products use Python integers, so the checks do
 # not overflow even when a YAML parser supplies an arbitrarily large integer.
@@ -221,9 +220,7 @@ class TrainConfig(StrictConfigModel):
 
         if self.algorithm != "ppo":
             recurrent_batch_entity_values = (
-                self.minibatch_size
-                * (self.sequence_length + self.burn_in)
-                * _MAX_ENTITIES
+                self.minibatch_size * (self.sequence_length + self.burn_in) * _MAX_ENTITIES
             )
             if recurrent_batch_entity_values > _MAX_RECURRENT_BATCH_ENTITY_VALUES:
                 raise ValueError(
@@ -261,18 +258,13 @@ def _estimated_model_parameters(config: ModelConfig) -> int:
     recurrent_parameters = 0
     if config.rnn_type != "none" and config.rnn_hidden:
         gates = 3 if config.rnn_type == "gru" else 4
-        recurrent_parameters = gates * config.rnn_hidden * (
-            4 * hidden + config.rnn_hidden + 2
-        )
+        recurrent_parameters = gates * config.rnn_hidden * (4 * hidden + config.rnn_hidden + 2)
 
     # Cover feature-input projections, the previous-action projection, norms,
     # and all policy/value heads in addition to the dominant terms above.
     output_parameters = max(config.rnn_hidden, hidden) * 128
     return (
-        feature_encoder_parameters
-        + attention_parameters
-        + recurrent_parameters
-        + output_parameters
+        feature_encoder_parameters + attention_parameters + recurrent_parameters + output_parameters
     )
 
 
@@ -292,10 +284,7 @@ def _estimated_rollout_buffer_bytes(config: TrainConfig) -> int:
     # Buffer export creates a second copy of stored arrays at the learner boundary.
     simultaneous_copies = 2
     return (
-        config.rollout_steps
-        * config.coordinator.num_workers
-        * per_step_bytes
-        * simultaneous_copies
+        config.rollout_steps * config.coordinator.num_workers * per_step_bytes * simultaneous_copies
     )
 
 

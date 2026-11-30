@@ -6,8 +6,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from pydantic import BaseModel, ValidationError
-
 from hkrl.utils.config import (
     CoordinatorRuntimeConfig,
     ModelConfig,
@@ -21,6 +19,7 @@ from hkrl.utils.config import (
     resolve_auth_token,
     validate_bind_address,
 )
+from pydantic import BaseModel, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
