@@ -362,7 +362,6 @@ def test_attn_recurrent_actor_forward_and_binary_export(tmp_path: Path) -> None:
     [
         "scripts/install_mod.py",
         "scripts/sisters/play.py",
-        "scripts/sisters/record_demo.py",
         "scripts/sisters/models.py",
         "scripts/sisters/collect_episode.py",
         "scripts/sisters/eval_parallel.py",
@@ -376,7 +375,7 @@ def test_all_user_scripts_compile(rel_path: str) -> None:
     py_compile.compile(str(path), doraise=True)
 
 
-def test_assess_sisters_goals_and_demo_imports() -> None:
+def test_assess_sisters_goals_and_play_imports() -> None:
     """Verify key helper scripts resolve configs and cross-script imports cleanly."""
     lib_dir = str(REPO_ROOT / "scripts/sisters/_lib")
     if lib_dir not in sys.path:
@@ -386,9 +385,53 @@ def test_assess_sisters_goals_and_demo_imports() -> None:
 
     import assess_sisters_goals  # type: ignore[import-not-found]
     import play  # type: ignore[import-not-found]
-    import record_demo  # type: ignore[import-not-found]
 
     assert assess_sisters_goals.SPEC.is_file()
     assert play.DEFAULT_TRAIN_CFG.is_file()
     assert play.DEFAULT_TASK_CFG.is_file()
-    assert callable(record_demo.discover_game_root)
+
+
+@pytest.mark.parametrize(
+    ("continuous", "incomplete"),
+    [
+        (False, {"champion.bin": None}),
+        (False, {"champion.pt": None}),
+        (False, {"champion.pt": None, "champion.bin": None}),
+        (True, {"latest.pt": None, "latest.bin": None}),
+        (True, {"latest.bin": b""}),
+    ],
+)
+def test_online_resume_preserves_incomplete_checkpoint(
+    tmp_path: Path, continuous: bool, incomplete: dict[str, bytes | None]
+) -> None:
+    files: dict[str, bytes | None] = {
+        "champion.pt": b"trained weights",
+        "champion.bin": b"trained native policy",
+        "rl-history.json": b'[{"round": 12}]',
+    }
+    if continuous:
+        files.update({"latest.pt": b"working weights", "latest.bin": b"working native policy"})
+    files.update(incomplete)
+    existing = {name: content for name, content in files.items() if content is not None}
+    for name, content in existing.items():
+        (tmp_path / name).write_bytes(content)
+
+    input_path = str(tmp_path / "unused-input")
+    command = [
+        sys.executable,
+        str(SCRIPTS_DIR / "train_online_ppo.py"),
+        "--resume",
+        "--work-dir",
+        str(tmp_path),
+    ]
+    for flag in ("--init-learner", "--init-native", "--world", "--world-val", "--game-root"):
+        command.extend((flag, input_path))
+    if continuous:
+        command.append("--continuous")
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 2
+    assert "Cannot resume; missing or empty checkpoint files:" in result.stderr
+    for name in incomplete:
+        assert name in result.stderr
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == existing

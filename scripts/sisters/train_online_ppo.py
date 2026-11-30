@@ -819,11 +819,26 @@ def main() -> None:
     ap.add_argument("--post-hit-ppo-weight", type=float, default=0.85)
     ap.add_argument("--ent-coef", type=float, default=0.0015)
     ap.add_argument("--formal100-first-seed", type=int, default=12000001)
-    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="Resume from complete checkpoints in --work-dir.")
     ap.add_argument("--nographics", action="store_true")
     ap.add_argument("--no-batchmode", action="store_true")
     ap.add_argument("--soft-gl", action="store_true")
     args = ap.parse_args()
+
+    cur_pt = args.work_dir / "champion.pt"
+    cur_bin = args.work_dir / "champion.bin"
+    work_pt = args.work_dir / "latest.pt" if args.continuous else cur_pt
+    work_bin = args.work_dir / "latest.bin" if args.continuous else cur_bin
+    if args.resume:
+        required = [cur_pt, cur_bin]
+        if args.continuous:
+            required.extend((work_pt, work_bin))
+        incomplete = [str(path) for path in required if not path.is_file() or path.stat().st_size == 0]
+        if incomplete:
+            ap.error(
+                "Cannot resume; missing or empty checkpoint files: " + ", ".join(incomplete)
+                + ". Restore a matching checkpoint pair in --work-dir, or use a new --work-dir for fresh training."
+            )
 
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -846,18 +861,14 @@ def main() -> None:
     offline_actor.load_state_dict(off_saved["state"])
     offline_actor.to(device).eval().requires_grad_(False)
 
-    cur_pt = args.work_dir / "champion.pt"
-    cur_bin = args.work_dir / "champion.bin"
-    if args.resume and cur_pt.is_file() and cur_bin.is_file():
+    if args.resume:
         print(f"RESUMING existing champion sha256={sha256(cur_bin)}", flush=True)
     else:
         shutil.copy2(args.init_learner, cur_pt)
         export_native_from_pt(cur_pt, cur_bin, args.init_native, opener_pt=args.opener_pt)
 
-    work_pt = (args.work_dir / "latest.pt") if args.continuous else cur_pt
-    work_bin = (args.work_dir / "latest.bin") if args.continuous else cur_bin
     if args.continuous:
-        if args.resume and work_pt.is_file() and work_bin.is_file():
+        if args.resume:
             print(f"RESUMING continuous working policy latest.bin sha256={sha256(work_bin)}", flush=True)
         else:
             shutil.copy2(cur_pt, work_pt)

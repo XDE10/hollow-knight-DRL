@@ -113,6 +113,8 @@ python scripts/sisters/train_online_ppo.py --help
 
 在线训练的 checkpoint、训练记录和评估回执都写到 `--work-dir`，离线训练的产物写到 `--output`。这两个参数都可以指向本地目录或已挂载的网盘目录。在 Colab 先挂载自己的 Google Drive，再指定例如 `--work-dir "/content/drive/MyDrive/HKRL/online-ppo"`。在线训练续跑时使用原来的 `--work-dir`，并加上 `--resume`。每个目录只运行一个训练任务。
 
+续跑需要同一份 checkpoint 的 `champion.pt` 和 `champion.bin`。使用 `--continuous` 时还需要成对的 `latest.pt` 和 `latest.bin`。有文件缺失或为空时，训练会在写入前退出。恢复配套文件后再续跑，或用新的 `--work-dir` 从头训练。
+
 ---
 
 ## 极简项目结构
