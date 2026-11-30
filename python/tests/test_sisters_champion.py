@@ -128,7 +128,9 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(play, "find_game_exe", lambda _: tmp_path / "game")
     monkeypatch.setattr(play, "require_installed_mod", lambda _: mod)
     monkeypatch.setenv("HKRL_SAVE_DIR", str(tmp_path / "different-directory"))
+    monkeypatch.setenv("HKRL_AUTH_TOKEN", "local-game-token")
     save_checks = []
+    game_auth_tokens: list[str | None] = []
 
     def select_save(slot, runtime_conf, *, use_save_dir_override):
         save_checks.append(use_save_dir_override)
@@ -148,6 +150,7 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     class FixtureGame:
         def __init__(self, *args: object, **kwargs: object) -> None:
+            game_auth_tokens.append(getattr(args[0], "auth_token", None))
             self.episode = 0
             self.obs = {"player": np.array([0, 0, 0, 0, 9, 9, 0]), "global": np.zeros(5)}
 
@@ -182,6 +185,7 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
     output = play.run_episodes(**launch_args)
     assert save_checks == [False, False]
     assert game_env["HKRL_SAVE_SLOT"] == "2"
+    assert game_auth_tokens == ["local-game-token"]
     assert [row["unity_reset_seed"] for row in output] == [42, 43]
     assert all(row["win"] and row["no_hit_win"] for row in output)
     assert all(row["mod_sha256"] == _sha256(mod) for row in output)
