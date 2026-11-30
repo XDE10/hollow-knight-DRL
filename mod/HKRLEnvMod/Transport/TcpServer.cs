@@ -66,6 +66,12 @@ namespace HKRLEnvMod.Transport
                     "wildcard binds are forbidden; use loopback or an explicit LAN address",
                     nameof(host));
             }
+            if (!IPAddress.IsLoopback(_address) && authToken == null)
+            {
+                throw new ArgumentException(
+                    "authToken is required for non-loopback listeners",
+                    nameof(authToken));
+            }
             _port = port;
             _authToken = authToken;
         }
