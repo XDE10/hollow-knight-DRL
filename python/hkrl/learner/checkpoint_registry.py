@@ -6,7 +6,6 @@ before loading. Also the policy registry the coordinator/evaluator reference.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -15,6 +14,12 @@ from typing import Any
 import torch
 
 from hkrl.learner.checkpoint_payload import validate_checkpoint_payload
+from hkrl.utils.secure_files import (
+    append_bytes_no_follow,
+    atomic_write_binary,
+    read_bytes_no_follow,
+    secure_directory,
+)
 
 
 @dataclass
@@ -30,10 +35,9 @@ class CheckpointRegistry:
     """Append-only store of checkpoints keyed by version."""
 
     def __init__(self, root: str) -> None:
-        self.root = str(Path(root).expanduser().resolve())
-        self._root_path = Path(self.root)
+        self._root_path = secure_directory(root)
+        self.root = str(self._root_path)
         self._index_path = self._root_path / "index.jsonl"
-        self._root_path.mkdir(parents=True, exist_ok=True)
         self._metas: dict[int, CheckpointMeta] = {}
         self._load_index()
 
@@ -52,11 +56,11 @@ class CheckpointRegistry:
         )
         filename = f"checkpoint_v{version:06d}.pt"
         path = self._root_path / filename
-        torch.save(state, path)
+        sha256 = atomic_write_binary(path, lambda stream: torch.save(state, stream))
         meta = CheckpointMeta(
             version=version,
             path=filename,
-            sha256=_sha256_file(path),
+            sha256=sha256,
             policy_version=policy_version,
             created_step=step,
         )
@@ -81,28 +85,28 @@ class CheckpointRegistry:
         return _checkpoint_path(self._root_path, path)
 
     def _load_index(self) -> None:
-        if not self._index_path.exists():
+        try:
+            lines = read_bytes_no_follow(self._index_path).decode("utf-8").splitlines()
+        except FileNotFoundError:
             return
 
-        with open(self._index_path, encoding="utf-8") as fh:
-            for line_no, line in enumerate(fh, start=1):
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    payload = json.loads(stripped)
-                    meta = _meta_from_payload(payload)
-                except (TypeError, ValueError, KeyError) as exc:
-                    raise ValueError(f"invalid checkpoint index line {line_no}") from exc
-                _checkpoint_path(self._root_path, meta.path)
-                if meta.version in self._metas:
-                    raise ValueError(f"duplicate checkpoint version {meta.version}")
-                self._metas[meta.version] = meta
+        for line_no, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                payload = json.loads(stripped)
+                meta = _meta_from_payload(payload)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ValueError(f"invalid checkpoint index line {line_no}") from exc
+            _checkpoint_path(self._root_path, meta.path)
+            if meta.version in self._metas:
+                raise ValueError(f"duplicate checkpoint version {meta.version}")
+            self._metas[meta.version] = meta
 
     def _append_meta(self, meta: CheckpointMeta) -> None:
-        with open(self._index_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(asdict(meta), sort_keys=True))
-            fh.write("\n")
+        encoded = (json.dumps(asdict(meta), sort_keys=True) + "\n").encode("utf-8")
+        append_bytes_no_follow(self._index_path, encoded)
 
     def _next_version(self) -> int:
         return 1 if not self._metas else max(self._metas) + 1
@@ -129,11 +133,11 @@ def _meta_from_payload(payload: dict[str, Any]) -> CheckpointMeta:
 
 def _checkpoint_path(root: Path, path: str) -> Path:
     _validate_checkpoint_path(path)
-    checkpoint_path = Path(path)
+    checkpoint_path = Path(path).expanduser()
     if not checkpoint_path.is_absolute():
         checkpoint_path = root / checkpoint_path
     resolved_root = root.resolve()
-    resolved_checkpoint = checkpoint_path.expanduser().resolve()
+    resolved_checkpoint = checkpoint_path.parent.resolve() / checkpoint_path.name
     try:
         resolved_checkpoint.relative_to(resolved_root)
     except ValueError as exc:
@@ -142,7 +146,12 @@ def _checkpoint_path(root: Path, path: str) -> Path:
 
 
 def _validate_checkpoint_path(path: Any) -> None:
-    if not isinstance(path, str) or not path.strip() or Path(path) == Path("."):
+    if (
+        not isinstance(path, str)
+        or not path.strip()
+        or Path(path) == Path(".")
+        or Path(path).name in {"", ".", ".."}
+    ):
         raise ValueError("checkpoint path must name a file")
 
 
@@ -176,11 +185,3 @@ def _non_negative_int(value: Any, *, name: str) -> int:
 def _validate_sha256(value: str) -> None:
     if len(value) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in value):
         raise ValueError("checkpoint sha256 must be 64 hex characters")
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
