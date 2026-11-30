@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import socket
 import struct
 import threading
@@ -20,6 +21,14 @@ from hkrl.schema.HKRL import PlayerState as FbPlayerState
 from hkrl.schema.HKRL import RewardEvent as FbRewardEvent
 from hkrl.schema.HKRL import StepRequest as FbStepRequest
 from hkrl.schema.HKRL import StepResponse as FbStepResponse
+from hkrl.transport.tcp import (
+    AUTH_CHALLENGE_PREFIX,
+    AUTH_INIT_PREFIX,
+    AUTH_NONCE_BYTES,
+    AUTH_RESPONSE_PREFIX,
+    CLIENT_PROOF_LABEL,
+    SERVER_PROOF_LABEL,
+)
 from hkrl.utils.config import load_task_config
 
 SISTERS_TASK = Path(__file__).resolve().parents[2] / "configs/sisters_task.yaml"
@@ -142,17 +151,46 @@ class TcpModStub:
     def _serve(self, conn: socket.socket) -> None:
         expected_requests = len(self.response_lifecycles)
         authenticated = self.auth_token is None
+        client_nonce: bytes | None = None
+        server_nonce = b"S" * AUTH_NONCE_BYTES
         while len(self.requests) < expected_requests:
             payload = _recv_tcp_frame(conn)
-            if payload.startswith(b"HKRL_AUTH\0"):
+            if not authenticated and client_nonce is None:
+                assert self.auth_token is not None
+                if not payload.startswith(AUTH_INIT_PREFIX):
+                    raise AssertionError("request arrived before auth initialization")
                 self.auth_payloads.append(payload)
-                token = payload.removeprefix(b"HKRL_AUTH\0").decode("utf-8")
-                if token != self.auth_token:
-                    raise AssertionError("invalid auth token")
-                authenticated = True
+                client_nonce = payload.removeprefix(AUTH_INIT_PREFIX)
+                if len(client_nonce) != AUTH_NONCE_BYTES:
+                    raise AssertionError("invalid auth nonce")
+                server_proof = _auth_proof(
+                    self.auth_token,
+                    SERVER_PROOF_LABEL,
+                    client_nonce,
+                    server_nonce,
+                )
+                _send_tcp_frame(
+                    conn,
+                    AUTH_CHALLENGE_PREFIX + server_nonce + server_proof,
+                )
                 continue
             if not authenticated:
-                raise AssertionError("request arrived before auth frame")
+                assert self.auth_token is not None
+                assert client_nonce is not None
+                self.auth_payloads.append(payload)
+                expected_proof = _auth_proof(
+                    self.auth_token,
+                    CLIENT_PROOF_LABEL,
+                    client_nonce,
+                    server_nonce,
+                )
+                supplied_proof = payload.removeprefix(AUTH_RESPONSE_PREFIX)
+                if not payload.startswith(AUTH_RESPONSE_PREFIX) or not hmac.compare_digest(
+                    supplied_proof, expected_proof
+                ):
+                    raise AssertionError("invalid auth proof")
+                authenticated = True
+                continue
 
             assert FbStepRequest.StepRequest.StepRequestBufferHasIdentifier(payload, 0)
             request = FbStepRequest.StepRequest.GetRootAs(payload, 0)
@@ -356,7 +394,9 @@ def test_env_reset_and_step_over_real_tcp_transport_with_auth() -> None:
         env.close()
         server.join(timeout_s=1.0)
 
-    assert server.auth_payloads == [b"HKRL_AUTH\0secret"]
+    assert len(server.auth_payloads) == 2
+    assert server.auth_payloads[0].startswith(AUTH_INIT_PREFIX)
+    assert server.auth_payloads[1].startswith(AUTH_RESPONSE_PREFIX)
     assert [protocol.Command(req.Command()) for req in server.requests] == [
         protocol.Command.RESET,
         protocol.Command.STEP,
@@ -1085,6 +1125,18 @@ def _recv_tcp_frame(conn: socket.socket) -> bytes:
     header = _recv_exact(conn, 4)
     (length,) = struct.unpack("<I", header)
     return _recv_exact(conn, length)
+
+
+def _send_tcp_frame(conn: socket.socket, payload: bytes) -> None:
+    conn.sendall(struct.pack("<I", len(payload)) + payload)
+
+
+def _auth_proof(token: str, label: bytes, client_nonce: bytes, server_nonce: bytes) -> bytes:
+    return hmac.digest(
+        token.encode("utf-8"),
+        label + client_nonce + server_nonce,
+        "sha256",
+    )
 
 
 def _recv_exact(conn: socket.socket, size: int) -> bytes:

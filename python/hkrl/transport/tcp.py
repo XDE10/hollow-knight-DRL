@@ -7,6 +7,8 @@ Bind/connect localhost or LAN only (security: PRD §9.10). Registered as
 
 from __future__ import annotations
 
+import hmac
+import secrets
 import socket
 import struct
 from contextlib import suppress
@@ -15,6 +17,13 @@ from hkrl.transport.base import Transport
 from hkrl.utils.registry import register_transport
 
 MAX_FRAME_BYTES = 1 * 1024 * 1024
+AUTH_NONCE_BYTES = 32
+AUTH_PROOF_BYTES = 32
+AUTH_INIT_PREFIX = b"HKRL_AUTH_INIT\0"
+AUTH_CHALLENGE_PREFIX = b"HKRL_AUTH_CHALLENGE\0"
+AUTH_RESPONSE_PREFIX = b"HKRL_AUTH_RESPONSE\0"
+SERVER_PROOF_LABEL = b"HKRL_SERVER_PROOF\0"
+CLIENT_PROOF_LABEL = b"HKRL_CLIENT_PROOF\0"
 
 
 @register_transport("tcp")
@@ -44,10 +53,10 @@ class TcpTransport(Transport):
         self._sock = socket.create_connection((self.host, self.port), timeout=timeout_s)
         if self.auth_token is not None:
             try:
-                self._send_frame(self._sock, b"HKRL_AUTH\0" + self.auth_token.encode("utf-8"))
-            except OSError as exc:
+                self._authenticate(self._sock, timeout_s)
+            except (OSError, ValueError, ConnectionError) as exc:
                 self.close()
-                raise ConnectionError("failed to send TCP auth token") from exc
+                raise ConnectionError("TCP server authentication failed") from exc
 
     def send(self, frame: bytes) -> None:
         sock = self._require_socket()
@@ -99,6 +108,46 @@ class TcpTransport(Transport):
         if len(frame) > MAX_FRAME_BYTES:
             raise ValueError("TCP frame too large")
         sock.sendall(struct.pack("<I", len(frame)) + frame)
+
+    def _authenticate(self, sock: socket.socket, timeout_s: float) -> None:
+        assert self.auth_token is not None
+        client_nonce = secrets.token_bytes(AUTH_NONCE_BYTES)
+        self._send_frame(sock, AUTH_INIT_PREFIX + client_nonce)
+
+        challenge = self.recv(timeout_s=timeout_s)
+        expected_length = len(AUTH_CHALLENGE_PREFIX) + AUTH_NONCE_BYTES + AUTH_PROOF_BYTES
+        if len(challenge) != expected_length or not challenge.startswith(AUTH_CHALLENGE_PREFIX):
+            raise ConnectionError("TCP server returned an invalid authentication challenge")
+
+        offset = len(AUTH_CHALLENGE_PREFIX)
+        server_nonce = challenge[offset : offset + AUTH_NONCE_BYTES]
+        server_proof = challenge[offset + AUTH_NONCE_BYTES :]
+        expected_proof = self._auth_proof(
+            self.auth_token,
+            SERVER_PROOF_LABEL,
+            client_nonce,
+            server_nonce,
+        )
+        if not hmac.compare_digest(server_proof, expected_proof):
+            raise ConnectionError("TCP server returned an invalid authentication proof")
+
+        client_proof = self._auth_proof(
+            self.auth_token,
+            CLIENT_PROOF_LABEL,
+            client_nonce,
+            server_nonce,
+        )
+        self._send_frame(sock, AUTH_RESPONSE_PREFIX + client_proof)
+
+    @staticmethod
+    def _auth_proof(
+        auth_token: str,
+        label: bytes,
+        client_nonce: bytes,
+        server_nonce: bytes,
+    ) -> bytes:
+        message = label + client_nonce + server_nonce
+        return hmac.digest(auth_token.encode("utf-8"), message, "sha256")
 
     def _recv_exact(self, size: int) -> bytes:
         sock = self._require_socket()

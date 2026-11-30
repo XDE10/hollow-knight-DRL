@@ -55,7 +55,11 @@ def _env_transport_auth_token(
     host: str,
     environ: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Resolve explicitly enabled HKRLEnvMod auth for a loopback peer."""
+    """Resolve explicitly enabled HKRLEnvMod auth for a loopback peer.
+
+    Enabled tokens are used only for a mutual challenge-response. The TCP
+    client does not send the token itself.
+    """
     if not config.security.require_token:
         return None
 
