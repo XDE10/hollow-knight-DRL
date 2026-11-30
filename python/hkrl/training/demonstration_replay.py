@@ -8,7 +8,7 @@ import math
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 import torch
@@ -42,9 +42,7 @@ _END_OF_CENTRAL_DIRECTORY = struct.Struct("<4s4H2LH")
 _END_OF_CENTRAL_DIRECTORY_SIGNATURE = b"PK\x05\x06"
 
 _FLOAT_DTYPES = frozenset(np.dtype(name) for name in ("float16", "float32", "float64"))
-_INTEGER_DTYPES = frozenset(
-    np.dtype(name) for name in ("int8", "int16", "int32", "int64", "uint8")
-)
+_INTEGER_DTYPES = frozenset(np.dtype(name) for name in ("int8", "int16", "int32", "int64", "uint8"))
 _MASK_DTYPES = frozenset(np.dtype(name) for name in ("bool", "int8", "uint8"))
 _BOOL_DTYPES = frozenset({np.dtype("bool")})
 _ALLOWED_DTYPES = {
@@ -179,8 +177,7 @@ def _validate_array_shapes(path: Path, arrays: dict[str, _ArrayHeader]) -> None:
         len(action_shape) != 2
         or action_shape[0] == 0
         or action_shape[0] > _MAX_EPISODE_STEPS
-        or action_shape[1]
-        not in (ACTION_TENSOR_DIM_NO_MACRO, ACTION_TENSOR_DIM_NO_MACRO + 1)
+        or action_shape[1] not in (ACTION_TENSOR_DIM_NO_MACRO, ACTION_TENSOR_DIM_NO_MACRO + 1)
     ):
         raise ValueError(f"invalid packed demonstration actions: {path}")
     steps = action_shape[0]

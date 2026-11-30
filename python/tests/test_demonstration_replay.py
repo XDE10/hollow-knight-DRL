@@ -9,7 +9,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import numpy as np
 import pytest
 import torch
-
 from hkrl import spaces
 from hkrl.models.heads import ACTION_TENSOR_DIM_NO_MACRO
 from hkrl.training import demonstration_replay as replay
@@ -26,9 +25,7 @@ def _episode(*, macro: bool = False, steps: int = 4) -> dict[str, np.ndarray]:
     entity_mask[:, 0] = True
     return {
         "global": np.zeros((steps, spaces.GLOBAL_FEATURE_DIM), dtype=np.float32),
-        "player": np.zeros(
-            (steps, spaces.PLAYER_FEATURE_DIMS["privileged"]), dtype=np.float32
-        ),
+        "player": np.zeros((steps, spaces.PLAYER_FEATURE_DIMS["privileged"]), dtype=np.float32),
         "entities": np.zeros(
             (steps, 3, spaces.ENTITY_FEATURE_DIMS["privileged"]), dtype=np.float32
         ),
