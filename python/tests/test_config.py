@@ -136,6 +136,9 @@ def test_security_helpers_validate_loopback_and_tokens(monkeypatch: pytest.Monke
     with pytest.raises(ValueError):
         validate_bind_address("0.0.0.0:5555", bind_scope="localhost")
 
-    cfg = TrainConfig(security=SecurityConfig(require_token=True, auth_token_env="HKRL_TEST_TOKEN"))
-    monkeypatch.setenv("HKRL_TEST_TOKEN", "secret-token")
+    cfg = TrainConfig(security=SecurityConfig(require_token=True))
+    monkeypatch.setenv("HKRL_AUTH_TOKEN", "secret-token")
     assert resolve_auth_token(cfg) == "secret-token"
+
+    with pytest.raises(ValueError, match="auth_token_env"):
+        SecurityConfig(auth_token_env="HKRL_TEST_TOKEN")

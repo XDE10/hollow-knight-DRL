@@ -28,7 +28,7 @@ namespace HKRLEnvMod.Transport
     /// </summary>
     public sealed class TcpServer : IDisposable
     {
-        private const int MaxFrameBytes = 16 * 1024 * 1024;
+        private const int MaxFrameBytes = 1 * 1024 * 1024;
         private static readonly byte[] AuthPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH\0");
 
         private readonly IPAddress _address;
@@ -65,6 +65,12 @@ namespace HKRLEnvMod.Transport
                 throw new ArgumentException(
                     "wildcard binds are forbidden; use loopback or an explicit LAN address",
                     nameof(host));
+            }
+            if (!IPAddress.IsLoopback(_address) && authToken == null)
+            {
+                throw new ArgumentException(
+                    "authToken is required for non-loopback listeners",
+                    nameof(authToken));
             }
             _port = port;
             _authToken = authToken;
