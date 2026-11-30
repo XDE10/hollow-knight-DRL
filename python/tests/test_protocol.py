@@ -223,6 +223,85 @@ def test_decode_step_response_rejects_schema_mismatch() -> None:
         protocol.decode_step_response(frame)
 
 
+@pytest.mark.parametrize(
+    ("response_kwargs", "decode_kwargs", "message"),
+    [
+        (
+            {"reward_event_count": protocol.MAX_REWARD_EVENTS + 1},
+            {},
+            "reward_events length",
+        ),
+        (
+            {"action_mask_values": [True, False, True, False]},
+            {"expected_action_mask_length": 3},
+            "action_mask length",
+        ),
+        (
+            {"entity_count": protocol.MAX_ENTITIES + 1},
+            {},
+            "entities length",
+        ),
+        (
+            {"entity_mask_count": 2},
+            {},
+            "entity_mask length",
+        ),
+        (
+            {"info_text": "x" * (protocol.MAX_INFO_BYTES + 1)},
+            {},
+            "info length",
+        ),
+    ],
+)
+def test_decode_step_response_rejects_oversized_collections_before_materializing(
+    response_kwargs: dict[str, object],
+    decode_kwargs: dict[str, int],
+    message: str,
+) -> None:
+    frame = _build_step_response(**response_kwargs)
+
+    with pytest.raises(ValueError, match=message):
+        protocol.decode_step_response(frame, **decode_kwargs)
+
+
+def test_decode_step_response_accepts_protocol_cardinality_limits() -> None:
+    from hkrl.transport.tcp import MAX_FRAME_BYTES
+
+    frame = _build_step_response(
+        reward_event_count=protocol.MAX_REWARD_EVENTS,
+        action_mask_values=[True] * protocol.MAX_ACTION_MASK_LENGTH,
+        entity_count=protocol.MAX_ENTITIES,
+        entity_mask_count=protocol.MAX_ENTITIES,
+        info_text="x" * protocol.MAX_INFO_BYTES,
+    )
+
+    assert len(frame) <= MAX_FRAME_BYTES
+    decoded = protocol.decode_step_response(
+        frame,
+        expected_action_mask_length=protocol.MAX_ACTION_MASK_LENGTH,
+        max_entities=protocol.MAX_ENTITIES,
+    )
+
+    assert len(decoded.reward_events) == protocol.MAX_REWARD_EVENTS
+    assert len(decoded.action_mask) == protocol.MAX_ACTION_MASK_LENGTH
+    assert decoded.observation is not None
+    assert len(decoded.observation.entities) == protocol.MAX_ENTITIES
+    assert len(decoded.observation.entity_mask) == protocol.MAX_ENTITIES
+    assert decoded.info == "x" * protocol.MAX_INFO_BYTES
+
+
+def test_decode_step_response_preserves_unbound_error_without_action_mask() -> None:
+    frame = _build_step_response(
+        error_code=protocol.StatusCode.INTERNAL_ERROR,
+        action_mask_values=[],
+    )
+
+    decoded = protocol.decode_step_response(frame, expected_action_mask_length=3)
+
+    assert decoded.error_code is protocol.StatusCode.INTERNAL_ERROR
+    assert decoded.action_mask.size == 0
+
+
 def test_ping_does_not_inherit_a_stale_reset_error() -> None:
     root = Path(__file__).parents[2]
     controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
@@ -245,14 +324,15 @@ def test_mod_enforces_policy_capability_boundary() -> None:
     assert "_actions.Apply(DecodedAction.Noop)" in controller
 
 
-def test_tcp_frame_limit_matches_mod_server() -> None:
+def test_tcp_frame_limits_match_directional_needs() -> None:
     from hkrl.transport.tcp import MAX_FRAME_BYTES
 
     root = Path(__file__).parents[2]
     server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
 
-    assert MAX_FRAME_BYTES == 16 * 1024 * 1024
-    assert "MaxFrameBytes = 16 * 1024 * 1024" in server
+    assert MAX_FRAME_BYTES == 1 * 1024 * 1024
+    assert "MaxResponseFrameBytes = 1 * 1024 * 1024" in server
+    assert "MaxRequestFrameBytes = 64 * 1024" in server
 
 
 def test_mod_tcp_server_drains_outbound_only_after_auth() -> None:
@@ -293,10 +373,39 @@ def test_mod_tcp_server_clears_connection_queues_between_clients() -> None:
     server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
 
     assert "ClearConnectionQueues();" in server
-    assert "InboundRequests.TryDequeue" in server
-    assert "OutboundResponses.TryDequeue" in server
+    assert "_inboundRequests.Clear();" in server
+    assert "_outboundResponses.Clear();" in server
+    assert "_pendingInboundBytes = 0;" in server
+    assert "_pendingOutboundBytes = 0;" in server
     assert server.index("ConfigureClient(client);") < server.index("ClearConnectionQueues();")
     assert server.index("ClearConnectionQueues();") < server.index("_client = client;")
+
+
+def test_mod_tcp_server_bounds_queued_protocol_work() -> None:
+    root = Path(__file__).parents[2]
+    server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
+    controller = (root / "mod/HKRLEnvMod/Env/StepController.cs").read_text(encoding="utf-8")
+
+    assert "MaxPendingInboundFrames = 8" in server
+    assert "MaxPendingInboundBytes = MaxPendingInboundFrames * MaxRequestFrameBytes" in server
+    assert "MaxPendingOutboundFrames = 8" in server
+    assert "MaxPendingOutboundBytes = MaxResponseFrameBytes + sizeof(int)" in server
+    assert "if (!TryEnqueueInbound" in server
+    assert "if (!TryEnqueueOutbound" in server
+    assert "DisconnectClient(sessionId);" in server
+    assert "MaxRequestsPerTick = 4" in controller
+    assert "processed < MaxRequestsPerTick" in controller
+    assert "_server.DisconnectSession(frame.SessionId);" in controller
+
+
+def test_mod_tcp_server_rejects_reauthentication_queue_bypass() -> None:
+    root = Path(__file__).parents[2]
+    server = (root / "mod/HKRLEnvMod/Transport/TcpServer.cs").read_text(encoding="utf-8")
+
+    auth_branch = server.split("if (IsAuthFrame(payload))", 1)[1]
+    assert "if (authenticated)" in auth_branch
+    assert auth_branch.index("if (authenticated)") < auth_branch.index("return;")
+    assert "TryEnqueueInbound" not in auth_branch.split("return;", 1)[0]
 
 
 def test_mod_step_controller_cancels_repeated_steps_after_reconnect() -> None:
@@ -416,21 +525,32 @@ def _build_step_response(
     *,
     schema_version: int = protocol.SCHEMA_VERSION,
     error_code: protocol.StatusCode = protocol.StatusCode.OK,
+    reward_event_count: int = 1,
+    action_mask_values: list[bool] | None = None,
+    entity_count: int = 1,
+    entity_mask_count: int | None = None,
+    info_text: str = '{"debug": true}',
 ) -> bytes:
     builder = flatbuffers.Builder(512)
 
-    info = builder.CreateString('{"debug": true}')
-    reward_event = _build_reward_event(builder)
+    info = builder.CreateString(info_text)
+    reward_event_offsets = [_build_reward_event(builder) for _ in range(reward_event_count)]
     reward_events = _build_offset_vector(
-        builder, FbStepResponse.StepResponseStartRewardEventsVector, [reward_event]
+        builder,
+        FbStepResponse.StepResponseStartRewardEventsVector,
+        reward_event_offsets,
     )
 
     action_mask = _build_bool_vector(
         builder,
         FbStepResponse.StepResponseStartActionMaskVector,
-        [True, False, True],
+        [True, False, True] if action_mask_values is None else action_mask_values,
     )
-    observation = _build_observation(builder)
+    observation = _build_observation(
+        builder,
+        entity_count=entity_count,
+        entity_mask_count=entity_mask_count,
+    )
 
     FbStepResponse.StepResponseStart(builder)
     FbStepResponse.StepResponseAddSchemaVersion(builder, schema_version)
@@ -460,15 +580,25 @@ def _build_reward_event(builder: flatbuffers.Builder) -> int:
     return FbRewardEvent.RewardEventEnd(builder)
 
 
-def _build_observation(builder: flatbuffers.Builder) -> int:
+def _build_observation(
+    builder: flatbuffers.Builder,
+    *,
+    entity_count: int = 1,
+    entity_mask_count: int | None = None,
+) -> int:
     global_state = _build_global_state(builder)
     player_state = _build_player_state(builder)
-    entity_state = _build_entity_state(builder)
+    entity_offsets = [_build_entity_state(builder) for _ in range(entity_count)]
     entities = _build_offset_vector(
-        builder, FbObservation.ObservationStartEntitiesVector, [entity_state]
+        builder,
+        FbObservation.ObservationStartEntitiesVector,
+        entity_offsets,
     )
+    mask_count = entity_count if entity_mask_count is None else entity_mask_count
     entity_mask = _build_bool_vector(
-        builder, FbObservation.ObservationStartEntityMaskVector, [True]
+        builder,
+        FbObservation.ObservationStartEntityMaskVector,
+        [True] * mask_count,
     )
 
     FbObservation.ObservationStart(builder)

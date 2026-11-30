@@ -16,7 +16,7 @@ from contextlib import suppress
 from hkrl.transport.base import Transport
 from hkrl.utils.registry import register_transport
 
-MAX_FRAME_BYTES = 16 * 1024 * 1024
+MAX_FRAME_BYTES = 1 * 1024 * 1024
 AUTH_NONCE_BYTES = 32
 AUTH_PROOF_BYTES = 32
 AUTH_INIT_PREFIX = b"HKRL_AUTH_INIT\0"
@@ -54,7 +54,7 @@ class TcpTransport(Transport):
         if self.auth_token is not None:
             try:
                 self._authenticate(self._sock, timeout_s)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, ConnectionError) as exc:
                 self.close()
                 raise ConnectionError("TCP server authentication failed") from exc
 

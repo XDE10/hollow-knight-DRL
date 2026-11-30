@@ -35,6 +35,8 @@
              Link="SceneHooks.cs" />
     <Compile Include="..\..\HKRLEnvMod\RuntimeConfiguration.cs"
              Link="RuntimeConfiguration.cs" />
+    <Compile Include="..\..\HKRLEnvMod\Transport\TcpServer.cs"
+             Link="TcpServer.cs" />
     <Compile Include="..\..\HKRLEnvMod\Env\SimControl.cs"
              Link="SimControl.cs" />
     <Compile Include="..\..\HKRLEnvMod\Env\EpisodeReadiness.cs"

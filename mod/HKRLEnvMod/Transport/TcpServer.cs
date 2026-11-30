@@ -1,5 +1,6 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -29,7 +30,16 @@ namespace HKRLEnvMod.Transport
     /// </summary>
     public sealed class TcpServer : IDisposable
     {
-        private const int MaxFrameBytes = 16 * 1024 * 1024;
+        private const int MaxRequestFrameBytes = 64 * 1024;
+        private const int MaxResponseFrameBytes = 1 * 1024 * 1024;
+        private const int MaxPendingInboundFrames = 8;
+        private const int MaxPendingInboundBytes = MaxPendingInboundFrames * MaxRequestFrameBytes;
+        private const int MaxPendingOutboundFrames = 8;
+        private const int MaxPendingOutboundBytes = MaxResponseFrameBytes + sizeof(int);
+        private const int MaxOutboundFramesPerPass = 4;
+        private const int AuthenticationTimeoutMilliseconds = 5_000;
+        private const int ClientIdleTimeoutMilliseconds = 30_000;
+        private const int FrameTimeoutMilliseconds = 5_000;
         private const int AuthNonceBytes = 32;
         private const int AuthProofBytes = 32;
         private static readonly byte[] AuthInitPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH_INIT\0");
@@ -42,18 +52,17 @@ namespace HKRLEnvMod.Transport
         private readonly int _port;
         private readonly string? _authToken;
         private readonly object _gate = new();
+        private readonly object _queueGate = new();
+        private readonly Queue<QueuedFrame> _inboundRequests = new();
+        private readonly Queue<QueuedFrame> _outboundResponses = new();
 
         private TcpListener? _listener;
         private volatile TcpClient? _client;
         private Thread? _thread;
         private volatile bool _running;
         private long _sessionId;
-
-        /// <summary>Inbound StepRequest frames, drained by the main thread.</summary>
-        public readonly ConcurrentQueue<QueuedFrame> InboundRequests = new();
-
-        /// <summary>Outbound StepResponse frames, filled by the main thread.</summary>
-        public readonly ConcurrentQueue<QueuedFrame> OutboundResponses = new();
+        private int _pendingInboundBytes;
+        private int _pendingOutboundBytes;
 
         public TcpServer(string host = "127.0.0.1", int port = 5555, string? authToken = null)
         {
@@ -72,6 +81,12 @@ namespace HKRLEnvMod.Transport
                 throw new ArgumentException(
                     "wildcard binds are forbidden; use loopback or an explicit LAN address",
                     nameof(host));
+            }
+            if (!IPAddress.IsLoopback(_address) && authToken == null)
+            {
+                throw new ArgumentException(
+                    "authToken is required for non-loopback listeners",
+                    nameof(authToken));
             }
             _port = port;
             _authToken = authToken;
@@ -135,10 +150,7 @@ namespace HKRLEnvMod.Transport
 
                     using var client = listener.AcceptTcpClient();
                     ConfigureClient(client);
-                    ClearConnectionQueues();
-                    var sessionId = Interlocked.Increment(ref _sessionId);
-                    _client = client;
-                    ServeClient(client, sessionId);
+                    ServeClient(client);
                 }
                 catch (SocketException)
                 {
@@ -149,7 +161,11 @@ namespace HKRLEnvMod.Transport
                 }
                 catch (ObjectDisposedException)
                 {
-                    return;
+                    if (!_running)
+                    {
+                        return;
+                    }
+                    CloseClient();
                 }
                 catch (IOException)
                 {
@@ -173,19 +189,82 @@ namespace HKRLEnvMod.Transport
 
         public void EnqueueResponse(long sessionId, byte[] frame)
         {
-            OutboundResponses.Enqueue(new QueuedFrame(sessionId, frame));
+            if (!IsCurrentSession(sessionId))
+            {
+                return;
+            }
+
+            if (!TryEnqueueOutbound(new QueuedFrame(sessionId, frame)))
+            {
+                DisconnectClient(sessionId);
+            }
         }
 
-        private void ServeClient(TcpClient client, long sessionId)
+        internal bool TryPeekRequest(out QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_inboundRequests.Count == 0)
+                {
+                    frame = default;
+                    return false;
+                }
+
+                frame = _inboundRequests.Peek();
+                return true;
+            }
+        }
+
+        internal bool TryDequeueRequest(out QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_inboundRequests.Count == 0)
+                {
+                    frame = default;
+                    return false;
+                }
+
+                frame = _inboundRequests.Dequeue();
+                _pendingInboundBytes -= frame.Payload.Length;
+                return true;
+            }
+        }
+
+        internal void DisconnectSession(long sessionId)
+        {
+            DisconnectClient(sessionId);
+        }
+
+        private void ServeClient(TcpClient client)
         {
             using var stream = client.GetStream();
-            var authenticated = _authToken == null;
-            byte[]? clientNonce = null;
-            byte[]? serverNonce = null;
+            if (!AuthenticateClient(client, stream)
+                || !_running
+                || IsClientDisconnected(client))
+            {
+                return;
+            }
+
+            long sessionId;
+            lock (_gate)
+            {
+                if (!_running)
+                {
+                    return;
+                }
+
+                ClearConnectionQueues();
+                sessionId = Interlocked.Increment(ref _sessionId);
+                _client = client;
+            }
+
+            var authenticated = true;
+            var idleDeadline = DeadlineAfter(ClientIdleTimeoutMilliseconds);
 
             while (_running && client.Connected)
             {
-                if (IsClientDisconnected(client))
+                if (IsDeadlineExpired(idleDeadline) || IsClientDisconnected(client))
                 {
                     return;
                 }
@@ -201,65 +280,73 @@ namespace HKRLEnvMod.Transport
                     continue;
                 }
 
-                var payload = ReadFrame(stream);
+                var payload = ReadFrame(client, stream, DeadlineAfter(FrameTimeoutMilliseconds));
                 if (payload == null)
                 {
                     return;
                 }
+                idleDeadline = DeadlineAfter(ClientIdleTimeoutMilliseconds);
 
-                if (!authenticated && clientNonce == null)
+                if (IsAuthFrame(payload))
                 {
-                    if (!TryReadAuthValue(
-                        payload,
-                        AuthInitPrefix,
-                        AuthNonceBytes,
-                        out byte[] receivedClientNonce))
+                    if (authenticated)
                     {
                         return;
                     }
-
-                    clientNonce = receivedClientNonce;
-                    serverNonce = CreateNonce();
-                    byte[] serverProof = ComputeAuthProof(
-                        _authToken!,
-                        ServerProofLabel,
-                        clientNonce,
-                        serverNonce);
-                    WriteFrame(
-                        stream,
-                        JoinAuthFrame(AuthChallengePrefix, serverNonce, serverProof));
-                    continue;
                 }
 
-                if (!authenticated)
+                if (!TryEnqueueInbound(new QueuedFrame(sessionId, payload)))
                 {
-                    if (serverNonce == null
-                        || !TryReadAuthValue(
-                            payload,
-                            AuthResponsePrefix,
-                            AuthProofBytes,
-                            out byte[] suppliedProof))
-                    {
-                        return;
-                    }
-
-                    byte[] expectedProof = ComputeAuthProof(
-                        _authToken!,
-                        ClientProofLabel,
-                        clientNonce!,
-                        serverNonce);
-                    authenticated = FixedTimeEquals(suppliedProof, expectedProof);
-                    clientNonce = null;
-                    serverNonce = null;
-                    if (!authenticated)
-                    {
-                        return;
-                    }
-                    continue;
+                    return;
                 }
-
-                InboundRequests.Enqueue(new QueuedFrame(sessionId, payload));
             }
+        }
+
+        private bool AuthenticateClient(TcpClient client, NetworkStream stream)
+        {
+            if (_authToken == null)
+            {
+                return true;
+            }
+
+            var initPayload = ReadFrame(
+                client,
+                stream,
+                DeadlineAfter(AuthenticationTimeoutMilliseconds));
+            if (initPayload == null
+                || !TryReadAuthValue(initPayload, AuthInitPrefix, AuthNonceBytes, out byte[] clientNonce))
+            {
+                return false;
+            }
+
+            byte[] serverNonce = CreateNonce();
+            byte[] serverProof = ComputeAuthProof(
+                _authToken,
+                ServerProofLabel,
+                clientNonce,
+                serverNonce);
+            WriteFrame(stream, JoinAuthFrame(AuthChallengePrefix, serverNonce, serverProof));
+
+            var responsePayload = ReadFrame(
+                client,
+                stream,
+                DeadlineAfter(AuthenticationTimeoutMilliseconds));
+            if (responsePayload == null
+                || !TryReadAuthValue(
+                    responsePayload,
+                    AuthResponsePrefix,
+                    AuthProofBytes,
+                    out byte[] suppliedProof))
+            {
+                return false;
+            }
+
+            byte[] expectedProof = ComputeAuthProof(
+                _authToken,
+                ClientProofLabel,
+                clientNonce,
+                serverNonce);
+            return FixedTimeEquals(suppliedProof, expectedProof);
         }
 
         private static bool IsClientDisconnected(TcpClient client)
@@ -281,7 +368,11 @@ namespace HKRLEnvMod.Transport
 
         private void DrainOutbound(NetworkStream stream, long sessionId)
         {
-            while (_running && OutboundResponses.TryDequeue(out var frame))
+            for (var sent = 0;
+                sent < MaxOutboundFramesPerPass
+                    && _running
+                    && TryDequeueOutbound(out var frame);
+                sent++)
             {
                 if (frame.SessionId != sessionId)
                 {
@@ -292,10 +383,10 @@ namespace HKRLEnvMod.Transport
             }
         }
 
-        private static byte[]? ReadFrame(NetworkStream stream)
+        private byte[]? ReadFrame(TcpClient client, NetworkStream stream, long deadline)
         {
             var header = new byte[sizeof(int)];
-            if (!ReadExact(stream, header, header.Length))
+            if (!ReadExact(client, stream, header, header.Length, deadline))
             {
                 return null;
             }
@@ -306,13 +397,67 @@ namespace HKRLEnvMod.Transport
             }
 
             var length = BitConverter.ToInt32(header, 0);
-            if (length <= 0 || length > MaxFrameBytes)
+            if (length <= 0 || length > MaxRequestFrameBytes)
             {
                 throw new IOException($"invalid frame length: {length}");
             }
 
             var payload = new byte[length];
-            return ReadExact(stream, payload, payload.Length) ? payload : null;
+            return ReadExact(client, stream, payload, payload.Length, deadline) ? payload : null;
+        }
+
+        private bool TryEnqueueInbound(QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_inboundRequests.Count >= MaxPendingInboundFrames
+                    || _pendingInboundBytes > MaxPendingInboundBytes - frame.Payload.Length)
+                {
+                    return false;
+                }
+
+                _inboundRequests.Enqueue(frame);
+                _pendingInboundBytes += frame.Payload.Length;
+                return true;
+            }
+        }
+
+        private bool TryEnqueueOutbound(QueuedFrame frame)
+        {
+            var frameBytes = frame.Payload.Length;
+            if (frameBytes > MaxResponseFrameBytes + sizeof(int))
+            {
+                return false;
+            }
+
+            lock (_queueGate)
+            {
+                if (_outboundResponses.Count >= MaxPendingOutboundFrames
+                    || _pendingOutboundBytes > MaxPendingOutboundBytes - frameBytes)
+                {
+                    return false;
+                }
+
+                _outboundResponses.Enqueue(frame);
+                _pendingOutboundBytes += frameBytes;
+                return true;
+            }
+        }
+
+        private bool TryDequeueOutbound(out QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_outboundResponses.Count == 0)
+                {
+                    frame = default;
+                    return false;
+                }
+
+                frame = _outboundResponses.Dequeue();
+                _pendingOutboundBytes -= frame.Payload.Length;
+                return true;
+            }
         }
 
         private static byte[] CreateNonce()
@@ -368,9 +513,27 @@ namespace HKRLEnvMod.Transport
             int valueLength,
             out byte[] value)
         {
-            if (payload.Length != prefix.Length + valueLength)
+            if (payload.Length != prefix.Length + valueLength || !StartsWith(payload, prefix))
             {
                 value = Array.Empty<byte>();
+                return false;
+            }
+
+            value = new byte[valueLength];
+            Buffer.BlockCopy(payload, prefix.Length, value, 0, valueLength);
+            return true;
+        }
+
+        private static bool IsAuthFrame(byte[] payload)
+        {
+            return TryReadAuthValue(payload, AuthInitPrefix, AuthNonceBytes, out _)
+                || TryReadAuthValue(payload, AuthResponsePrefix, AuthProofBytes, out _);
+        }
+
+        private static bool StartsWith(byte[] payload, byte[] prefix)
+        {
+            if (payload.Length < prefix.Length)
+            {
                 return false;
             }
 
@@ -378,13 +541,10 @@ namespace HKRLEnvMod.Transport
             {
                 if (payload[i] != prefix[i])
                 {
-                    value = Array.Empty<byte>();
                     return false;
                 }
             }
 
-            value = new byte[valueLength];
-            Buffer.BlockCopy(payload, prefix.Length, value, 0, valueLength);
             return true;
         }
 
@@ -414,11 +574,27 @@ namespace HKRLEnvMod.Transport
             stream.Write(payload, 0, payload.Length);
         }
 
-        private static bool ReadExact(Stream stream, byte[] buffer, int length)
+        private bool ReadExact(
+            TcpClient client,
+            NetworkStream stream,
+            byte[] buffer,
+            int length,
+            long deadline)
         {
             var offset = 0;
-            while (offset < length)
+            while (_running && offset < length)
             {
+                if (IsDeadlineExpired(deadline) || IsClientDisconnected(client))
+                {
+                    return false;
+                }
+
+                if (!stream.DataAvailable)
+                {
+                    Thread.Sleep(1);
+                    continue;
+                }
+
                 var read = stream.Read(buffer, offset, length - offset);
                 if (read == 0)
                 {
@@ -428,24 +604,57 @@ namespace HKRLEnvMod.Transport
                 offset += read;
             }
 
-            return true;
+            return offset == length;
+        }
+
+        private static long DeadlineAfter(int timeoutMilliseconds)
+        {
+            return Stopwatch.GetTimestamp()
+                + (long)(timeoutMilliseconds * (double)Stopwatch.Frequency / 1000.0);
+        }
+
+        private static bool IsDeadlineExpired(long deadline)
+        {
+            return Stopwatch.GetTimestamp() >= deadline;
         }
 
         private void CloseClient()
         {
-            var client = _client;
-            _client = null;
-            ClearConnectionQueues();
+            TcpClient? client;
+            lock (_gate)
+            {
+                client = _client;
+                _client = null;
+                ClearConnectionQueues();
+            }
             client?.Close();
+        }
+
+        private void DisconnectClient(long sessionId)
+        {
+            TcpClient? client;
+            lock (_gate)
+            {
+                client = _client;
+                if (client == null || sessionId != CurrentSessionId)
+                {
+                    return;
+                }
+
+                _client = null;
+                ClearConnectionQueues();
+            }
+            client.Close();
         }
 
         private void ClearConnectionQueues()
         {
-            while (InboundRequests.TryDequeue(out _))
+            lock (_queueGate)
             {
-            }
-            while (OutboundResponses.TryDequeue(out _))
-            {
+                _inboundRequests.Clear();
+                _outboundResponses.Clear();
+                _pendingInboundBytes = 0;
+                _pendingOutboundBytes = 0;
             }
         }
 

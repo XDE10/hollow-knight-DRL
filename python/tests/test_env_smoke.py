@@ -185,9 +185,8 @@ class TcpModStub:
                     server_nonce,
                 )
                 supplied_proof = payload.removeprefix(AUTH_RESPONSE_PREFIX)
-                if (
-                    not payload.startswith(AUTH_RESPONSE_PREFIX)
-                    or not hmac.compare_digest(supplied_proof, expected_proof)
+                if not payload.startswith(AUTH_RESPONSE_PREFIX) or not hmac.compare_digest(
+                    supplied_proof, expected_proof
                 ):
                     raise AssertionError("invalid auth proof")
                 authenticated = True

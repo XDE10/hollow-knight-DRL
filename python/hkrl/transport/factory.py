@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from ipaddress import ip_address
 
 from hkrl.transport import shared_memory as _shared_memory  # noqa: F401
 from hkrl.transport import tcp as _tcp  # noqa: F401
@@ -25,10 +26,11 @@ def make_transport(
     transport_cls = get("transport", config.transport.name)
 
     if config.transport.name == "tcp":
+        tcp_host = host or config.transport.host
         return transport_cls(
-            host=host or config.transport.host,
+            host=tcp_host,
             port=config.transport.port if port is None else port,
-            auth_token=_env_transport_auth_token(config, environ),
+            auth_token=_env_transport_auth_token(config, tcp_host, environ),
         )
 
     if config.transport.name == "shm":
@@ -50,24 +52,30 @@ def make_transport(
 
 def _env_transport_auth_token(
     config: TrainConfig,
+    host: str,
     environ: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Resolve optional HKRLEnvMod TCP auth for env clients.
+    """Resolve explicitly enabled HKRLEnvMod auth for a loopback peer.
 
-    The mod enables TCP auth whenever its ``HKRL_AUTH_TOKEN`` environment
-    variable is set, independently of the Python train config used by local
-    smoke/training scripts. Env clients therefore use any non-empty configured
-    token for the mutual challenge-response even when
-    ``security.require_token`` is false.
+    Enabled tokens are used only for a mutual challenge-response. The TCP
+    client does not send the token itself.
     """
-    if config.security.require_token:
-        return resolve_auth_token(config, environ)
-
-    env = os.environ if environ is None else environ
-    token = env.get(config.security.auth_token_env)
-    if token is None or token == "":
+    if not config.security.require_token:
         return None
-    return token
+
+    if not _is_loopback_host(host):
+        raise ValueError("TCP auth tokens may only be sent to a loopback host")
+
+    return resolve_auth_token(config, environ)
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host.casefold() == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _inprocess_shm_enabled(environ: Mapping[str, str] | None = None) -> bool:
