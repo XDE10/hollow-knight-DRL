@@ -124,6 +124,7 @@ internal static class Program
         TestEpisodeReadiness();
         TestSceneEntryLifecycle();
         TestRuntimeConfiguration();
+        TestTcpServerAuthenticationBoundary();
     }
 
     private static void TestSceneEntryLifecycle()
@@ -167,6 +168,21 @@ internal static class Program
         {
             throw new InvalidOperationException($"failed assertion: {label}");
         }
+    }
+
+    private static void ExpectThrows<TException>(Action action, string label)
+        where TException : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (TException)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"failed assertion: {label}");
     }
 
     private static void TestActionExecution(HeroActions actions)
@@ -731,5 +747,25 @@ internal static class Program
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private static void TestTcpServerAuthenticationBoundary()
+    {
+        ExpectThrows<ArgumentException>(
+            () => new TcpServer("192.168.1.10", 5555),
+            "tokenless private LAN listener is rejected");
+        ExpectThrows<ArgumentException>(
+            () => new TcpServer("203.0.113.10", 5555),
+            "tokenless public listener is rejected");
+        ExpectThrows<ArgumentException>(
+            () => new TcpServer("2001:db8::10", 5555),
+            "tokenless IPv6 listener is rejected");
+
+        using var loopback = new TcpServer("127.0.0.1", 5555);
+        using var ipv6Loopback = new TcpServer("::1", 5555);
+        using var authenticatedLan = new TcpServer(
+            "192.168.1.10",
+            5555,
+            "test-auth-token");
     }
 }

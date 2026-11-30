@@ -29,7 +29,7 @@ namespace HKRLEnvMod.Transport
     /// </summary>
     public sealed class TcpServer : IDisposable
     {
-        private const int MaxFrameBytes = 16 * 1024 * 1024;
+        private const int MaxFrameBytes = 1 * 1024 * 1024;
         private const int AuthenticationTimeoutMilliseconds = 5_000;
         private const int ClientIdleTimeoutMilliseconds = 30_000;
         private const int FrameTimeoutMilliseconds = 5_000;
@@ -69,6 +69,12 @@ namespace HKRLEnvMod.Transport
                 throw new ArgumentException(
                     "wildcard binds are forbidden; use loopback or an explicit LAN address",
                     nameof(host));
+            }
+            if (!IPAddress.IsLoopback(_address) && authToken == null)
+            {
+                throw new ArgumentException(
+                    "authToken is required for non-loopback listeners",
+                    nameof(authToken));
             }
             _port = port;
             _authToken = authToken;
@@ -143,7 +149,11 @@ namespace HKRLEnvMod.Transport
                 }
                 catch (ObjectDisposedException)
                 {
-                    return;
+                    if (!_running)
+                    {
+                        return;
+                    }
+                    CloseClient();
                 }
                 catch (IOException)
                 {
@@ -180,9 +190,20 @@ namespace HKRLEnvMod.Transport
                 return;
             }
 
-            ClearConnectionQueues();
-            var sessionId = Interlocked.Increment(ref _sessionId);
-            _client = client;
+            long sessionId;
+            lock (_gate)
+            {
+                if (!_running)
+                {
+                    return;
+                }
+
+                ClearConnectionQueues();
+                sessionId = Interlocked.Increment(ref _sessionId);
+                _client = client;
+            }
+
+            var authenticated = true;
             var idleDeadline = DeadlineAfter(ClientIdleTimeoutMilliseconds);
 
             while (_running && client.Connected)
@@ -192,7 +213,10 @@ namespace HKRLEnvMod.Transport
                     return;
                 }
 
-                DrainOutbound(stream, sessionId);
+                if (authenticated)
+                {
+                    DrainOutbound(stream, sessionId);
+                }
 
                 if (!stream.DataAvailable)
                 {
@@ -200,10 +224,7 @@ namespace HKRLEnvMod.Transport
                     continue;
                 }
 
-                var payload = ReadFrame(
-                    client,
-                    stream,
-                    DeadlineAfter(FrameTimeoutMilliseconds));
+                var payload = ReadFrame(client, stream, DeadlineAfter(FrameTimeoutMilliseconds));
                 if (payload == null)
                 {
                     return;
@@ -212,11 +233,17 @@ namespace HKRLEnvMod.Transport
 
                 if (IsAuthFrame(payload))
                 {
-                    if (!ValidateAuthFrame(payload))
+                    authenticated = ValidateAuthFrame(payload);
+                    if (!authenticated)
                     {
                         return;
                     }
                     continue;
+                }
+
+                if (!authenticated)
+                {
+                    return;
                 }
 
                 InboundRequests.Enqueue(new QueuedFrame(sessionId, payload));
@@ -287,9 +314,7 @@ namespace HKRLEnvMod.Transport
             }
 
             var payload = new byte[length];
-            return ReadExact(client, stream, payload, payload.Length, deadline)
-                ? payload
-                : null;
+            return ReadExact(client, stream, payload, payload.Length, deadline) ? payload : null;
         }
 
         private bool ValidateAuthFrame(byte[] payload)
