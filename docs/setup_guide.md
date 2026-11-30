@@ -8,7 +8,7 @@
 
 1. **正版《空洞骑士》`1.5.78.11833`**。在 Steam 库的「属性 → 测试版」选择这个旧版分支，下载完成后在游戏主菜单确认版本。
 2. **安装 Modding API**：
-   - 游戏退出后，用 [Lumafly](https://themulhima.github.io/Lumafly/) 安装 Modding API。已验证 [v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)，安装后 `hollow_knight_Data/Managed/` 下会出现 `MMHOOK_Assembly-CSharp.dll`。
+   - 游戏退出后，用 [Lumafly](https://themulhima.github.io/Lumafly/) 安装 [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)。安装后 `hollow_knight_Data/Managed/` 下应有 `MMHOOK_Assembly-CSharp.dll`。
 3. **准备一个可进入战斗姐妹的神居存档**：
    - 启动游戏确认任意存档槽（`1～4` 号均可）已进入神居诸神堂，解锁「战斗姐妹（Sisters of Battle）」，建议保持 9 格血、纯粹骨钉（1×）。
    - 只有一个非空存档时，脚本会使用它。存在多个存档时，通过 `--save-slot 2`（PowerShell 用 `-SaveSlot 2`）或环境变量 `HKRL_SAVE_SLOT` 指定已解锁的槽位。检查只能确认文件存在，解锁进度请在游戏里确认。

@@ -1,10 +1,4 @@
-"""Pytest fixtures and import-safety checks.
-
-Unit tests exercise protocol layout, env validation, rollout/training helpers,
-and distributed plumbing without requiring a live Hollow Knight process.
-Integration tests requiring a live game connection are marked ``integration`` and
-skipped by default.
-"""
+"""Shared pytest fixtures."""
 
 from __future__ import annotations
 

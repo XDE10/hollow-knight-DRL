@@ -1,8 +1,4 @@
-"""Env protocol and validation tests (no live game required).
-
-Live rollout tests need a running HKRLEnvMod connection and are marked
-``integration`` (skipped by default).
-"""
+"""Env protocol and validation tests without a live game."""
 
 from __future__ import annotations
 
@@ -905,11 +901,6 @@ def test_boss_can_leave_between_phases_after_a_valid_reset() -> None:
     )
     assert not terminated and not truncated
     assert obs["entities"][0, 1] == protocol.EntityType.PROJECTILE
-
-
-@pytest.mark.integration
-def test_random_policy_episode() -> None:
-    pytest.skip("requires live Hollow Knight + HKRLEnvMod TCP connection")
 
 
 def _build_response(

@@ -9,4 +9,6 @@ python -m pip install -e './python[dev]'
 python -m pytest python/tests
 ```
 
-修改协议或 C# Mod 时，请同步运行 README 的开发者检查。在 PR 中说明行为变更、验证命令和实际运行结果。仓库接受源码、测试、文档和小型复现数据。请用独立存储分享大型训练产物，并说明数据来源与使用条件。
+修改协议或 C# Mod 时，安装 `flatc 23.5.26` 和 .NET 8 SDK，在 Bash 中运行 `make check` 和 `bash scripts/build_mod_ci.sh`。
+
+在 PR 中说明行为变更和验证方式。大型训练产物请通过独立存储分享，并说明数据来源与使用条件。

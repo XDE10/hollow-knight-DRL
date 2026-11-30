@@ -10,7 +10,7 @@ Evaluated across **100 completely unseen deterministic seeds (`19900001..1990010
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **`sisters_champion.bin` (Plan B R06)** | **100 / 100 (100%)** | **65 / 100 (65.0%)** | **67 / 100 (67.0%)** | **0.47 masks** | [`formal100_summary.json`](./formal100_summary.json) · [`formal100_receipts.tar.gz`](./formal100_receipts.tar.gz) |
 
-The 100 receipts use Mod SHA-256 `abf9f0ca1b109384c06ddcac40caa4c63c91b334f600e568f01b8db84abf474d`. The current installer uses Mod `0.8.1` (SHA-256 `cc7591e8e63d9f446c5033fe79e4cac21875805484752d434d1488550de4456e`) with the same champion binary. Formal-100 evaluation of this build is pending.
+The receipts apply to the historical Mod build with SHA-256 `abf9f0ca1b109384c06ddcac40caa4c63c91b334f600e568f01b8db84abf474d`.
 | Runner-up control (Plan B R12) | 100 / 100 (100%) | 61 / 100 (61.0%) | 64 / 100 (64.0%) | 0.50 masks | [`summary.json`](./summary.json) |
 | Stage-2 Goal-1 Baseline (WM-PPO R10) | 100 / 100 (100%) | 31 / 100 (31.0%) | — | 1.33 masks | Stage-2 milestone |
 

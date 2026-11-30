@@ -58,6 +58,5 @@ exclude = "hkrl/schema/HKRL/"
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
 markers = [
-    "integration: requires a live Hollow Knight + HKRLEnvMod connection",
     "slow: long-running training / rollout tests",
 ]

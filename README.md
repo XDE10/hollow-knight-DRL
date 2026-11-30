@@ -11,7 +11,7 @@
 
 ## 核心实机战绩
 
-在 **1.0× 原速、1× 骨钉伤害、9 格血、0 灵魂、零外挂推理服务** 的条件下，于 **100 个全新未见随机种子（`19900001..19900100`）** 上实机验收。冠军回执对应的历史 Mod SHA-256 为 `abf9f0ca…`。当前安装器下载 Mod `0.8.1`（SHA-256 `cc7591e8…`），沿用同一份冠军模型，百局成绩待重新验收。
+下表为历史训练评估结果，条件为 **1.0× 原速、1× 骨钉伤害、9 格血、0 灵魂、无需外部推理服务**。各阶段的样本规模、冠军回执及对应 Mod 版本见下方链接。
 
 | 训练阶段 | 100 场胜率 | 全场无伤 | 三姐妹阶段无伤 | 场均受伤 |
 | :--- | :---: | :---: | :---: | :---: |
@@ -46,12 +46,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e ./python
 ```
 
-Python 绑定随包安装。开发者可把 `./python` 改成 `"./python[dev]"` 安装测试工具，也可用 `conda env create -f environment.yml` 和 `conda activate hkrl`。
+Python 绑定随包安装。也可用 `conda env create -f environment.yml` 和 `conda activate hkrl` 创建环境。
 
 ### 第 2 步：安装 Mod（一键自动定位游戏目录）
 
 1. 在 Steam 库右键《空洞骑士》，打开「属性 → 测试版」，选择 `1.5.78.11833`（Previous version）。等 Steam 下载完成，在游戏主菜单确认版本。切换游戏版本前建议备份现有存档。
-2. 退出游戏，用 [Lumafly](https://themulhima.github.io/Lumafly/) 选中这份游戏并安装 Modding API。已实测 `1.5.78.11833` 搭配 [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)。
+2. 退出游戏，用 [Lumafly](https://themulhima.github.io/Lumafly/) 选中这份游戏并安装对应的 [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)。
 3. 在游戏中确认有一个存档能从神居诸神堂进入「战斗姐妹」，记下槽号并退出。新玩家需先解锁该挑战，或使用自己已有的兼容神居存档。Windows 的标准存档目录是 `%USERPROFILE%\AppData\LocalLow\Team Cherry\Hollow Knight`，其中 `user1.dat` 到 `user4.dat` 对应槽 1 到 4。如需对照本文成绩，请使用 9 格血、0 灵魂和纯粹骨钉。
 
 安装器通过 Steam 注册表或 `libraryfolders.vdf` 查找游戏，校验并安装 GitHub Release 的 `HKRLEnvMod-0.8.1.dll` 和 NuGet 的 `Google.FlatBuffers.dll`。已有安装可再次运行同一命令更新。Windows 可使用刚建好的虚拟环境执行：
@@ -87,7 +87,7 @@ Linux 将命令中的 Python 替换为 `.venv/bin/python`。已激活 Conda 或 
 
 ---
 
-## 百局并行评估与训练代码
+## 并行评估与训练
 
 所有战斗姐妹相关脚本统一收口在 `scripts/sisters/`：
 
@@ -96,8 +96,8 @@ Linux 将命令中的 Python 替换为 `.venv/bin/python`。已激活 Conda 或 
 python scripts/sisters/eval_parallel.py \
   --mode eval \
   --game-root "/path/to/Hollow Knight" \
-  --run-dir runs/formal100 \
-  --first-seed 19900001 --episodes 100 --workers 16 --nographics
+  --run-dir runs/eval \
+  --first-seed 19900001 --episodes 4 --workers 2 --nographics
 ```
 
 建议先用 `--mode smoke --workers 1` 验证一局。多个并行批次应使用独立的 `--run-dir`。有多个存档时使用 `--save-slot N`。需要图形模式时安装 `xvfb-run`。
@@ -113,53 +113,9 @@ python scripts/sisters/train_online_ppo.py --help
 
 在线训练的 checkpoint、训练记录和评估回执都写到 `--work-dir`，离线训练的产物写到 `--output`。这两个参数都可以指向本地目录或已挂载的网盘目录。在 Colab 先挂载自己的 Google Drive，再指定例如 `--work-dir "/content/drive/MyDrive/HKRL/online-ppo"`。在线训练续跑时使用原来的 `--work-dir`，并加上 `--resume`。每个目录只运行一个训练任务。
 
-续跑需要匹配的 `champion.pt` 和 `champion.bin`。使用 `--continuous` 时还需要匹配的 `latest.pt` 和 `latest.bin`。权重与轮次记录先写入 `.checkpoint-update/`，进程中断后可用同一个 `--work-dir` 和 `--resume` 完成已登记的更新。续跑会验证新旧格式的权重配对。文件缺失、为空或不匹配时会报错，请恢复配套文件或用新的 `--work-dir` 从头训练。
+续跑需要成对的 `champion.pt` 和 `champion.bin`。使用 `--continuous` 时还需要成对的 `latest.pt` 和 `latest.bin`。若提示文件缺失或不匹配，请恢复配套权重后续跑。
 
 ---
-
-## 极简项目结构
-
-```text
-HKRL/
-├── configs/
-│   ├── sisters_train.yaml         # 扁平独立训练/通信配置（无嵌套继承）
-│   ├── sisters_task.yaml          # 扁平独立战斗姐妹竞技场配置
-│   └── sisters_acceptance.json    # 百局验收标准配置
-├── docs/
-│   ├── project_guide.md           # 项目全景说明（DreamerV3 演进 + 模型训练图解 + Q&A）
-│   ├── setup_guide.md             # 环境配置与排障手册（Modding API / 存档 / 源码编译）
-│   ├── sisters_champion.md        # 三阶段世界模型 + RL 算法原理与实验结果
-│   └── diagrams/                  # 网络结构、系统闭环与实验结果配图
-├── models/
-│   └── sisters_champion/          # 冠军模型元数据、百局回执与自动下载落盘目录
-├── mod/
-│   ├── HKRLEnvMod/                # C# 环境服务端 + 原生 V2 注意力 GRU 推理内核
-│   ├── ci-stubs/                  # CI 编译桩程序集
-│   └── ci-tests/                  # C# 输入注入冒烟测试
-├── python/
-│   ├── hkrl/                      # Gymnasium 环境封装、FlatBuffers 协议与工具库
-│   └── tests/                     # 精简核心单测（含配置完整性与零硬编码守护）
-├── schema/
-│   └── hkrl.fbs                   # C# 与 Python 共用的 FlatBuffers 唯一协议定义
-└── scripts/
-    ├── install_mod.py             # 一键自动查找 Steam 并安装预编译 HKRLEnvMod.dll
-    ├── build_mod_ci.sh            # C# Mod CI 编译脚本
-    ├── gen_schema.sh              # FlatBuffers 绑定生成脚本
-    ├── windows/play_sisters.ps1   # Windows PowerShell 一键启动脚本
-    └── sisters/                   # 演示、并行评估与三阶段训练流水线
-```
-
----
-
-## 本地质量检查（开发者 / CI）
-
-```bash
-# 用 flatc 23.5.26 生成协议绑定并运行 ruff、mypy、pytest
-make check
-
-# 验证 C# Mod CI 编译（需要 .NET 8 SDK 与 flatc 23.5.26）
-bash scripts/build_mod_ci.sh
-```
 
 ## License
 
