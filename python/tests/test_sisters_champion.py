@@ -435,3 +435,87 @@ def test_online_resume_preserves_incomplete_checkpoint(
     for name in incomplete:
         assert name in result.stderr
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == existing
+
+
+@pytest.mark.parametrize("interrupted_at", ["champion.pt", "champion.bin", "rl-history.json"])
+def test_resume_completes_interrupted_checkpoint_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted_at: str
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR / "_lib"))
+    from checkpoint_update import commit_checkpoint, pending_checkpoint, recover_checkpoint
+
+    work_dir = tmp_path / "run"
+    work_dir.mkdir()
+    files = {}
+    for name in ("champion.pt", "champion.bin", "latest.pt", "latest.bin"):
+        (work_dir / name).write_text(f"old {name}", encoding="utf-8")
+        files[name] = tmp_path / name
+        files[name].write_text(f"new {name}", encoding="utf-8")
+    history_path = work_dir / "rl-history.json"
+    history_path.write_text('[{"round": 1}]', encoding="utf-8")
+    history = [{"round": 1}, {"round": 2}]
+    replace = Path.replace
+
+    def interrupt(source: Path, target: Path) -> Path:
+        if target.name == interrupted_at:
+            raise OSError("simulated process interruption")
+        return replace(source, target)
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(Path, "replace", interrupt)
+        with pytest.raises(OSError, match="simulated process interruption"):
+            commit_checkpoint(work_dir, files, history)
+    assert pending_checkpoint(work_dir).is_file()
+    assert json.loads(history_path.read_text(encoding="utf-8")) == [{"round": 1}]
+
+    recover_checkpoint(work_dir)
+    recover_checkpoint(work_dir)
+    assert not pending_checkpoint(work_dir).exists()
+    assert all((work_dir / name).read_bytes() == path.read_bytes() for name, path in files.items())
+    assert json.loads(history_path.read_text(encoding="utf-8")) == history
+
+
+def test_online_resume_rejects_legacy_pair_from_different_rounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    from train_online_ppo import main
+    from wp22_attn_model import AttnRecurrentActor, export_two_phase_attn
+
+    catalogue = torch.zeros((16, 3), dtype=torch.int32)
+    actor = AttnRecurrentActor(
+        catalogue,
+        d_boss=16,
+        d_disc=8,
+        d_past=8,
+        d_tok=32,
+        n_heads=2,
+        d_model=32,
+        d_ffn=64,
+        n_blocks=1,
+        n_gru_layers=1,
+        dropout=0.0,
+    ).eval()
+    original_bin = tmp_path / "champion.bin"
+    export_two_phase_attn(actor, catalogue.numpy(), original_bin, opening_actor=actor)
+    with torch.no_grad():
+        next(actor.parameters()).add_(1)
+    weights = tmp_path / "champion.pt"
+    torch.save(
+        {
+            "state": actor.state_dict(),
+            "catalogue": catalogue,
+            "provenance": {"scaled_cfg": actor.cfg},
+        },
+        weights,
+    )
+    original = {path: path.read_bytes() for path in (weights, original_bin)}
+    argv = ["train_online_ppo.py", "--resume", "--work-dir", str(tmp_path)]
+    for flag in ("--init-learner", "--init-native", "--world", "--world-val", "--game-root"):
+        argv.extend((flag, str(tmp_path / "unused-input")))
+    monkeypatch.setattr(sys, "argv", argv)
+
+    with pytest.raises(SystemExit, match="2"):
+        main()
+    assert "Mismatched checkpoint pair champion.pt / champion.bin" in capsys.readouterr().err
+    assert {path: path.read_bytes() for path in original} == original

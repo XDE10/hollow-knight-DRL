@@ -5,7 +5,7 @@
     Transport/Protocol.cs and python/hkrl/protocol.py.
   -->
   <PropertyGroup>
-    <HKRLModVersion>0.8.0</HKRLModVersion>
+    <HKRLModVersion>0.8.1</HKRLModVersion>
     <Version>$(HKRLModVersion)</Version>
     <VersionPrefix>$(HKRLModVersion)</VersionPrefix>
     <AssemblyVersion>$(HKRLModVersion).0</AssemblyVersion>

@@ -28,6 +28,7 @@ for _p in (_SISTERS_DIR, _SISTERS_DIR / '_lib', _SISTERS_DIR.parents[1] / 'pytho
 import shutil
 import sys
 import tarfile
+import tempfile
 import time
 from typing import Any
 
@@ -43,6 +44,7 @@ if str(_HERE) in sys.path:
 sys.path.insert(0, str(_HERE))
 
 from eval_parallel import compute_no_hit_win, run_parallel_cohort, run_parallel_job_list, sha256
+from checkpoint_update import commit_checkpoint, pending_checkpoint, recover_checkpoint
 from train_sisters_recurrent_ppo import load_world, native_gae, read_native_draws
 from train_wp22_gpu_ppo import (
     EliteSample,
@@ -830,6 +832,10 @@ def main() -> None:
     work_pt = args.work_dir / "latest.pt" if args.continuous else cur_pt
     work_bin = args.work_dir / "latest.bin" if args.continuous else cur_bin
     if args.resume:
+        try:
+            recover_checkpoint(args.work_dir)
+        except (OSError, ValueError) as exc:
+            ap.error(f"Cannot recover checkpoint: {exc}")
         required = [cur_pt, cur_bin]
         if args.continuous:
             required.extend((work_pt, work_bin))
@@ -839,6 +845,18 @@ def main() -> None:
                 "Cannot resume; missing or empty checkpoint files: " + ", ".join(incomplete)
                 + ". Restore a matching checkpoint pair in --work-dir, or use a new --work-dir for fresh training."
             )
+        with tempfile.TemporaryDirectory(dir=args.work_dir) as temp:
+            exported = Path(temp) / "verify.bin"
+            for pt_path, bin_path in zip(required[::2], required[1::2]):
+                try:
+                    export_native_from_pt(pt_path, exported, bin_path)
+                    matches = sha256(exported) == sha256(bin_path)
+                except Exception as exc:
+                    ap.error(f"Cannot verify checkpoint pair {pt_path.name} / {bin_path.name}: {exc}")
+                if not matches:
+                    ap.error(f"Mismatched checkpoint pair {pt_path.name} / {bin_path.name}. Restore a matching pair.")
+    elif pending_checkpoint(args.work_dir).exists():
+        ap.error("An unfinished checkpoint exists in --work-dir. Use --resume to recover it.")
 
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
@@ -864,15 +882,18 @@ def main() -> None:
     if args.resume:
         print(f"RESUMING existing champion sha256={sha256(cur_bin)}", flush=True)
     else:
-        shutil.copy2(args.init_learner, cur_pt)
-        export_native_from_pt(cur_pt, cur_bin, args.init_native, opener_pt=args.opener_pt)
+        with tempfile.TemporaryDirectory(dir=args.work_dir) as temp:
+            initial_bin = Path(temp) / cur_bin.name
+            export_native_from_pt(args.init_learner, initial_bin, args.init_native, opener_pt=args.opener_pt)
+            files = {cur_pt.name: args.init_learner, cur_bin.name: initial_bin}
+            if args.continuous:
+                files.update({work_pt.name: args.init_learner, work_bin.name: initial_bin})
+            commit_checkpoint(args.work_dir, files)
 
     if args.continuous:
         if args.resume:
             print(f"RESUMING continuous working policy latest.bin sha256={sha256(work_bin)}", flush=True)
         else:
-            shutil.copy2(cur_pt, work_pt)
-            shutil.copy2(cur_bin, work_bin)
             print(f"INITIALIZED continuous working policy from champion sha256={sha256(work_bin)}", flush=True)
 
     if args.resume and args.opener_pt is not None and args.opener_pt.is_file():
@@ -889,7 +910,10 @@ def main() -> None:
             seen_bins.add(bin_p)
             cur_open_sha = hashlib.sha256(extract_opening_bytes(bin_p)).hexdigest()
             if cur_open_sha != exp_open_sha:
-                export_native_from_pt(pt_p, bin_p, bin_p, opener_pt=args.opener_pt)
+                with tempfile.TemporaryDirectory(dir=args.work_dir) as temp:
+                    replacement = Path(temp) / bin_p.name
+                    export_native_from_pt(pt_p, replacement, bin_p, opener_pt=args.opener_pt)
+                    commit_checkpoint(args.work_dir, {bin_p.name: replacement})
                 print(
                     f"REEXPORTED_NEW_OPENER_OK target={label} opening_sha256={exp_open_sha[:12]} bin_sha256={sha256(bin_p)[:12]}",
                     flush=True,
@@ -940,7 +964,7 @@ def main() -> None:
             "round": 0, "promoted": True, "wins": best_wins, "nohit": best_nohit, "avg_dmg": round(best_dmg, 3),
             "trio_nohit": best_trio_nohit, "trio_avg_dmg": round(best_trio_dmg, 3), "next_stage": 1,
         }]
-        hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+        commit_checkpoint(args.work_dir, {}, history)
         start_round = 1
 
     elite_dir = args.work_dir / "elite-pool"
@@ -1144,16 +1168,19 @@ def main() -> None:
             flush=True,
         )
         if not accepted:
+            checkpoint_files = {}
             if args.continuous and args.critic_warmup > 0:
+                critic_pt = rdir / "critic-warmup.pt"
                 torch.save(
                     {
                         **sv,
                         "critic": {k: v.cpu() for k, v in critic.state_dict().items()},
                     },
-                    work_pt,
+                    critic_pt,
                 )
+                checkpoint_files[work_pt.name] = critic_pt
             history.append({"round": rd, "promoted": False, "reason": "no_ppo_step_accepted", "next_stage": cur_stage})
-            hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+            commit_checkpoint(args.work_dir, checkpoint_files, history)
             continue
 
         cand_pt = rdir / "candidate.pt"
@@ -1171,8 +1198,6 @@ def main() -> None:
 
         do_val = (not args.continuous) or (sc["val_every"] <= 1) or (rd % sc["val_every"] == 0) or (rd == args.rounds)
         if not do_val:
-            shutil.copy2(cand_pt, work_pt)
-            shutil.copy2(cand_bin, work_bin)
             r_wins = sum(int(r["win"]) for r in roll_res)
             r_nohit = sum(int(r["no_hit_win"]) for r in roll_res)
             r_dmg = sum(sum(int(v) for v in r["damage_taken"].values()) for r in roll_res) / max(1, len(roll_res))
@@ -1198,7 +1223,7 @@ def main() -> None:
                 "stage": cur_stage,
                 "next_stage": cur_stage,
             })
-            hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+            commit_checkpoint(args.work_dir, {work_pt.name: cand_pt, work_bin.name: cand_bin}, history)
             print(f"ROUND {rd} SAVED TO {args.work_dir} (continuous_step=True)", flush=True)
             continue
 
@@ -1230,32 +1255,30 @@ def main() -> None:
             or (abs(v_wr - best_wr) <= 1e-6 and v_trio_dmg < best_trio_dmg - 0.05 and v_nh_rate >= best_nh_rate - 0.035)
             or (abs(v_wr - best_wr) <= 1e-6 and abs(v_nh_rate - best_nh_rate) <= 1e-6 and v_trio_dmg < best_trio_dmg - 0.02)
         )
+        checkpoint_files = {}
         if v_wins >= len(v_res) - 1 and v_nohit > peak_full_nohit:
             peak_full_nohit = v_nohit
-            shutil.copy2(cand_pt, args.work_dir / "best-nohit.pt")
-            shutil.copy2(cand_bin, args.work_dir / "best-nohit.bin")
+            checkpoint_files.update({"best-nohit.pt": cand_pt, "best-nohit.bin": cand_bin})
         if improved:
             best_wins = round(v_wr * args.val_episodes)
             best_nohit = round(v_nh_rate * args.val_episodes)
             best_dmg = v_dmg
             best_trio_nohit = round((v_trio_nohit / max(1, len(v_res))) * args.val_episodes)
             best_trio_dmg = v_trio_dmg
-            shutil.copy2(cand_pt, cur_pt)
-            shutil.copy2(cand_bin, cur_bin)
+            checkpoint_files.update({cur_pt.name: cand_pt, cur_bin.name: cand_bin})
         collapsed = False
         if args.continuous:
             min_w = round((args.collapse_min_wins / max(1, args.val_episodes)) * len(v_res))
             collapsed = (v_wins < min_w) or (v_trio_dmg > best_trio_dmg + args.collapse_dmg_margin)
             if collapsed:
-                shutil.copy2(cur_pt, work_pt)
-                shutil.copy2(cur_bin, work_bin)
+                checkpoint_files.update({work_pt.name: cand_pt if improved else cur_pt,
+                                         work_bin.name: cand_bin if improved else cur_bin})
                 print(
                     f"ROUND {rd} COLLAPSE_ROLLBACK: wins={v_wins}/{len(v_res)} avg_dmg={v_dmg:.3f} -> reverted latest to champion",
                     flush=True,
                 )
             else:
-                shutil.copy2(cand_pt, work_pt)
-                shutil.copy2(cand_bin, work_bin)
+                checkpoint_files.update({work_pt.name: cand_pt, work_bin.name: cand_bin})
                 print(f"ROUND {rd} CONTINUOUS_KEPT: latest advanced (promoted={improved})", flush=True)
         prev_stage = cur_stage
         if args.auto_curriculum:
@@ -1311,7 +1334,8 @@ def main() -> None:
             holdout_idx = sum(1 for h in history if h.get("holdout"))
             h_first = args.first_holdout_seed + holdout_idx * args.holdout_episodes
             h_seeds = list(range(h_first, h_first + args.holdout_episodes))
-            audit_bin = work_bin if (args.continuous and not collapsed) else cur_bin
+            audit_target = work_bin if (args.continuous and not collapsed) else cur_bin
+            audit_bin = checkpoint_files.get(audit_target.name, audit_target)
             print(f"=== [ROUND {rd}] Running fresh {args.holdout_episodes}-ep holdout audit ({h_first}..{h_seeds[-1]}) ===", flush=True)
             h_res = run_parallel_cohort(
                 seeds=h_seeds, workers=min(workers, len(h_seeds)),
@@ -1387,18 +1411,16 @@ def main() -> None:
             except Exception as exc:
                 print(f"RECEIPT_TAR_WARN {exc}", flush=True)
             if f_wins >= 98:
-                shutil.copy2(cand_pt, args.work_dir / "GOAL1_CHAMPION.pt")
-                shutil.copy2(cand_bin, args.work_dir / "GOAL1_CHAMPION.bin")
+                checkpoint_files.update({"GOAL1_CHAMPION.pt": cand_pt, "GOAL1_CHAMPION.bin": cand_bin})
                 print("GOAL1_ACCEPTED_100EP", flush=True)
             if f_wins >= 98 and f_nohit >= 95:
-                shutil.copy2(cand_pt, args.work_dir / "GOAL2_CHAMPION.pt")
-                shutil.copy2(cand_bin, args.work_dir / "GOAL2_CHAMPION.bin")
-                hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+                checkpoint_files.update({"GOAL2_CHAMPION.pt": cand_pt, "GOAL2_CHAMPION.bin": cand_bin})
+                commit_checkpoint(args.work_dir, checkpoint_files, history)
                 print("GOAL2_ACCEPTED_100EP", flush=True)
                 print("CLOUD_ONLINE_PPO_ALL_DONE", json.dumps(history[-1], indent=2), flush=True)
                 return
 
-        hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
+        commit_checkpoint(args.work_dir, checkpoint_files, history)
         print(f"ROUND {rd} SAVED TO {args.work_dir} (promoted={improved})", flush=True)
 
     print("CLOUD_ONLINE_PPO_ALL_DONE", json.dumps(history, indent=2), flush=True)

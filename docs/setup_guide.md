@@ -76,4 +76,4 @@ python scripts/sisters/play.py --episodes 1 --output runs/first-episode.json
   1. 确认游戏版本为 `1.5.78.11833`，并检查 `hollow_knight_Data/Managed/MMHOOK_Assembly-CSharp.dll` 是否存在。
   2. 查看标准存档目录中的 `ModLog.txt`，确认 `HKRL Environment Server` 已加载并监听指定端口。缺少运行库时，重新运行 `scripts/install_mod.py`。
   3. 若 5555 端口被占用，改用 `--port 5566`（PowerShell 用 `-Port 5566`）。
-- **提示下载失败或超时**：模型放到 `models/sisters_champion/`。将 Release 的 `HKRLEnvMod.dll` 与 NuGet 包 `Google.FlatBuffers 23.5.26` 中的 `lib/net46/Google.FlatBuffers.dll` 放在同一下载目录，再运行 `python scripts/install_mod.py --dll "/path/to/HKRLEnvMod.dll"`。安装器会从该目录读取运行库。[GitHub Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion) · [NuGet](https://www.nuget.org/packages/Google.FlatBuffers/23.5.26)
+- **提示下载失败或超时**：模型放到 `models/sisters_champion/`。将 Release 的 `HKRLEnvMod-0.8.1.dll` 与 NuGet 包 `Google.FlatBuffers 23.5.26` 中的 `lib/net46/Google.FlatBuffers.dll` 放在同一下载目录，再运行 `python scripts/install_mod.py --dll "/path/to/HKRLEnvMod-0.8.1.dll"`。安装器会从该目录读取运行库。[GitHub Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion) · [NuGet](https://www.nuget.org/packages/Google.FlatBuffers/23.5.26)

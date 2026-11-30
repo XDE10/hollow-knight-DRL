@@ -13,7 +13,6 @@
              Link="SistersDemonstrationDash.cs" />
     <Compile Include="..\..\HKRLEnvMod\Action\SistersReturnDisc.cs"
              Link="SistersReturnDisc.cs" />
-    <Compile Include="..\..\HKRLEnvMod\Debug\HumanDemonstration.cs" Link="HumanDemonstration.cs" />
     <Compile Include="..\..\HKRLEnvMod\Action\InputInjector.cs"
              Link="InputInjector.cs" />
     <Compile Include="..\..\HKRLEnvMod\Action\ActionApplier.cs"

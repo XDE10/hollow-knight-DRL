@@ -11,7 +11,7 @@
 
 ## 核心实机战绩
 
-在 **1.0× 原速、1× 骨钉伤害、9 格血、0 灵魂、零外挂推理服务** 的条件下，于 **100 个全新未见随机种子（`19900001..19900100`）** 上实机验收。冠军回执对应的历史 Mod SHA-256 为 `abf9f0ca…`，目前下载的 Mod 为 `3e568d95…`。两个构建使用同一份已发布冠军模型，当前下载包的百局成绩待重新验收。
+在 **1.0× 原速、1× 骨钉伤害、9 格血、0 灵魂、零外挂推理服务** 的条件下，于 **100 个全新未见随机种子（`19900001..19900100`）** 上实机验收。冠军回执对应的历史 Mod SHA-256 为 `abf9f0ca…`。当前安装器下载 Mod `0.8.1`（SHA-256 `cc7591e8…`），沿用同一份冠军模型，百局成绩待重新验收。
 
 | 训练阶段 | 100 场胜率 | 全场无伤 | 三姐妹阶段无伤 | 场均受伤 |
 | :--- | :---: | :---: | :---: | :---: |
@@ -33,7 +33,7 @@
 支持 Windows 和原生 Linux 版《空洞骑士》，需要 Python 3.10+。下面是 Windows PowerShell 命令：
 
 ```powershell
-git clone https://github.com/XDE10/hollow-knight-DRL.git
+git clone --depth 1 https://github.com/XDE10/hollow-knight-DRL.git
 cd hollow-knight-DRL
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -e ./python
@@ -54,7 +54,7 @@ Python 绑定随包安装。开发者可把 `./python` 改成 `"./python[dev]"` 
 2. 退出游戏，用 [Lumafly](https://themulhima.github.io/Lumafly/) 选中这份游戏并安装 Modding API。已实测 `1.5.78.11833` 搭配 [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)。
 3. 在游戏中确认有一个存档能从神居诸神堂进入「战斗姐妹」，记下槽号并退出。新玩家需先解锁该挑战，或使用自己已有的兼容神居存档。Windows 的标准存档目录是 `%USERPROFILE%\AppData\LocalLow\Team Cherry\Hollow Knight`，其中 `user1.dat` 到 `user4.dat` 对应槽 1 到 4。如需对照本文成绩，请使用 9 格血、0 灵魂和纯粹骨钉。
 
-安装器通过 Steam 注册表或 `libraryfolders.vdf` 查找游戏，校验并安装 GitHub Release 的 `HKRLEnvMod.dll` 和 NuGet 的 `Google.FlatBuffers.dll`。Windows 可使用刚建好的虚拟环境执行：
+安装器通过 Steam 注册表或 `libraryfolders.vdf` 查找游戏，校验并安装 GitHub Release 的 `HKRLEnvMod-0.8.1.dll` 和 NuGet 的 `Google.FlatBuffers.dll`。已有安装可再次运行同一命令更新。Windows 可使用刚建好的虚拟环境执行：
 
 ```powershell
 & .\.venv\Scripts\python.exe scripts/install_mod.py
@@ -113,7 +113,7 @@ python scripts/sisters/train_online_ppo.py --help
 
 在线训练的 checkpoint、训练记录和评估回执都写到 `--work-dir`，离线训练的产物写到 `--output`。这两个参数都可以指向本地目录或已挂载的网盘目录。在 Colab 先挂载自己的 Google Drive，再指定例如 `--work-dir "/content/drive/MyDrive/HKRL/online-ppo"`。在线训练续跑时使用原来的 `--work-dir`，并加上 `--resume`。每个目录只运行一个训练任务。
 
-续跑需要同一份 checkpoint 的 `champion.pt` 和 `champion.bin`。使用 `--continuous` 时还需要成对的 `latest.pt` 和 `latest.bin`。有文件缺失或为空时，训练会在写入前退出。恢复配套文件后再续跑，或用新的 `--work-dir` 从头训练。
+续跑需要匹配的 `champion.pt` 和 `champion.bin`。使用 `--continuous` 时还需要匹配的 `latest.pt` 和 `latest.bin`。权重与轮次记录先写入 `.checkpoint-update/`，进程中断后可用同一个 `--work-dir` 和 `--resume` 完成已登记的更新。续跑会验证新旧格式的权重配对。文件缺失、为空或不匹配时会报错，请恢复配套文件或用新的 `--work-dir` 从头训练。
 
 ---
 
@@ -164,3 +164,5 @@ bash scripts/build_mod_ci.sh
 ## License
 
 MIT — 详见 [`LICENSE`](LICENSE)。
+
+本项目通过 Modding API 与 Team Cherry 的《空洞骑士》交互。请使用合法取得的游戏副本，并遵守游戏及 Modding API 的使用条款。参与开发见 [贡献指南](CONTRIBUTING.md) 和 [社区行为准则](CODE_OF_CONDUCT.md)，安全问题见 [SECURITY.md](SECURITY.md)。
