@@ -296,8 +296,7 @@ def resolve_auth_token(
     token = env.get(AUTH_TOKEN_ENV)
     if token is None or token == "":
         raise ValueError(
-            "security.require_token is true but environment variable "
-            f"{AUTH_TOKEN_ENV!r} is not set"
+            f"security.require_token is true but environment variable {AUTH_TOKEN_ENV!r} is not set"
         )
     return token
 
