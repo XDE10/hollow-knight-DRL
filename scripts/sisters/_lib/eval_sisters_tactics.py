@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -270,6 +271,8 @@ def main() -> None:
     task.action.action_repeat = 5
     task.time_limit_seconds = manifest["time_limit"]
     train = load_train_config("configs/sisters_train.yaml")
+    if os.environ.get("HKRL_AUTH_TOKEN"):
+        train.security.require_token = True
     env = HKRLEnv(make_transport(train, port=args.port), task, step_timeout_s=18)
     results = []
     try:
