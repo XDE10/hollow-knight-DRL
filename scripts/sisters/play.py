@@ -195,6 +195,8 @@ def run_episodes(
     )
     if "HKRL_AUTH_TOKEN" in runtime_conf and "HKRL_AUTH_TOKEN" not in env_vars:
         env_vars["HKRL_AUTH_TOKEN"] = runtime_conf["HKRL_AUTH_TOKEN"]
+    if env_vars.get("HKRL_AUTH_TOKEN"):
+        cfg.security.require_token = True
     if headless:
         env_vars["HKRL_COMPACT_RENDER"] = "1"
         env_vars["SDL_AUDIODRIVER"] = "dummy"

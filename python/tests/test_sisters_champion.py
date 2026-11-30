@@ -128,7 +128,9 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(play, "find_game_exe", lambda _: tmp_path / "game")
     monkeypatch.setattr(play, "require_installed_mod", lambda _: mod)
     monkeypatch.setenv("HKRL_SAVE_DIR", str(tmp_path / "different-directory"))
+    monkeypatch.setenv("HKRL_AUTH_TOKEN", "local-game-token")
     save_checks = []
+    game_auth_tokens: list[str | None] = []
 
     def select_save(slot, runtime_conf, *, use_save_dir_override):
         save_checks.append(use_save_dir_override)
@@ -148,6 +150,7 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     class FixtureGame:
         def __init__(self, *args: object, **kwargs: object) -> None:
+            game_auth_tokens.append(getattr(args[0], "auth_token", None))
             self.episode = 0
             self.obs = {"player": np.array([0, 0, 0, 0, 9, 9, 0]), "global": np.zeros(5)}
 
@@ -182,6 +185,7 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
     output = play.run_episodes(**launch_args)
     assert save_checks == [False, False]
     assert game_env["HKRL_SAVE_SLOT"] == "2"
+    assert game_auth_tokens == ["local-game-token"]
     assert [row["unity_reset_seed"] for row in output] == [42, 43]
     assert all(row["win"] and row["no_hit_win"] for row in output)
     assert all(row["mod_sha256"] == _sha256(mod) for row in output)
@@ -319,6 +323,111 @@ def test_online_resume_preserves_incomplete_checkpoint(
     for name in incomplete:
         assert name in result.stderr
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == existing
+
+
+def _write_elite_candidate(folder: Path, payload: bytes = b"verified rollout") -> str:
+    folder.mkdir(parents=True)
+    digest = hashlib.sha256(payload).hexdigest()
+    (folder / "dev-000.npz").write_bytes(payload)
+    (folder / "episode-000.json").write_text(
+        json.dumps({"win": True, "truncated": False, "tape_sha256": digest}),
+        encoding="utf-8",
+    )
+    (folder / "manifest.json").write_text(
+        json.dumps([{"file": "dev-000.npz", "tape_sha256": digest}]),
+        encoding="utf-8",
+    )
+    return digest
+
+
+def test_elite_pool_imports_verified_rollout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    from train_online_ppo import update_elite_pool
+
+    rollouts = tmp_path / "rollouts"
+    folder = rollouts / "games/7-policy/attempt-1/game"
+    digest = _write_elite_candidate(folder)
+    elite = tmp_path / "elite-pool"
+    row = {"win": True, "seed": 7, "folder": folder.relative_to(rollouts).as_posix()}
+
+    assert update_elite_pool(elite, [row], rollouts, 1) == (1, 1)
+    imported = elite / "r01_s7"
+    assert (imported / "rollout.npz").read_bytes() == b"verified rollout"
+    manifest = json.loads((imported / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest == [{"file": "rollout.npz", "tape_sha256": digest}]
+
+    (folder / "dev-000.npz").write_bytes(b"changed after receipt")
+    with pytest.raises(ValueError, match="tape hash mismatch"):
+        update_elite_pool(elite, [row], rollouts, 1)
+    assert (imported / "rollout.npz").read_bytes() == b"verified rollout"
+
+
+def test_elite_pool_rejects_artifact_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    from train_online_ppo import update_elite_pool
+
+    rollouts = tmp_path / "rollouts"
+    rollouts.mkdir()
+    outside = tmp_path / "outside"
+    _write_elite_candidate(outside)
+    elite = tmp_path / "elite-pool"
+    base_row = {"win": True, "seed": 7}
+
+    for folder in ("../outside", str(outside.resolve())):
+        with pytest.raises(ValueError, match=r"relative path|unsafe path component"):
+            update_elite_pool(elite, [{**base_row, "folder": folder}], rollouts, 1)
+
+    source = rollouts / "games/7-policy/attempt-1/game"
+    _write_elite_candidate(source)
+    row = {**base_row, "folder": source.relative_to(rollouts).as_posix()}
+    external_tape = tmp_path / "outside.npz"
+    external_tape.write_bytes(b"outside tape")
+    external_hash = hashlib.sha256(external_tape.read_bytes()).hexdigest()
+    for tape_name in ("../outside.npz", str(external_tape.resolve()), "nested/tape.npz"):
+        (source / "manifest.json").write_text(
+            json.dumps([{"file": tape_name, "tape_sha256": external_hash}]),
+            encoding="utf-8",
+        )
+        with pytest.raises(
+            ValueError, match=r"relative path|unsafe path component|without separators"
+        ):
+            update_elite_pool(elite, [row], rollouts, 1)
+    assert external_tape.read_bytes() == b"outside tape"
+    assert not (elite / "r01_s7").exists()
+
+
+def test_elite_pool_rejects_symlink_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    from train_online_ppo import update_elite_pool
+
+    rollouts = tmp_path / "rollouts"
+    outside_source = tmp_path / "outside-source"
+    _write_elite_candidate(outside_source)
+    linked_source = rollouts / "games/linked"
+    linked_source.parent.mkdir(parents=True)
+    linked_source.symlink_to(outside_source, target_is_directory=True)
+    row = {"win": True, "seed": 7, "folder": "games/linked"}
+    elite = tmp_path / "elite-pool"
+    with pytest.raises(ValueError, match="escapes its artifact root"):
+        update_elite_pool(elite, [row], rollouts, 1)
+
+    source = rollouts / "games/7-policy/attempt-1/game"
+    _write_elite_candidate(source)
+    row["folder"] = source.relative_to(rollouts).as_posix()
+    outside_destination = tmp_path / "outside-destination"
+    outside_destination.mkdir()
+    marker = outside_destination / "marker.txt"
+    marker.write_text("unchanged", encoding="utf-8")
+    (elite / "r01_s7").symlink_to(outside_destination, target_is_directory=True)
+    with pytest.raises(ValueError, match="must not be a symlink"):
+        update_elite_pool(elite, [row], rollouts, 1)
+    assert marker.read_text(encoding="utf-8") == "unchanged"
 
 
 @pytest.mark.parametrize("interrupted_at", ["champion.pt", "champion.bin", "rl-history.json"])

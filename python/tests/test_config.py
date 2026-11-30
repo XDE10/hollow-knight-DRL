@@ -7,14 +7,19 @@ from pathlib import Path
 import pytest
 import yaml
 from hkrl.utils.config import (
+    CoordinatorRuntimeConfig,
+    ModelConfig,
+    ObservationConfig,
     SecurityConfig,
     TrainConfig,
+    TransportConfig,
     load_task_config,
     load_train_config,
     load_yaml,
     resolve_auth_token,
     validate_bind_address,
 )
+from pydantic import BaseModel, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -79,11 +84,60 @@ def test_sisters_repo_configs_load_cleanly() -> None:
     assert task_cfg.action.n_macro_actions == 11
 
 
+@pytest.mark.parametrize(
+    ("model_type", "field", "maximum"),
+    [
+        (ObservationConfig, "max_entities", 256),
+        (ModelConfig, "entity_hidden", 1024),
+        (ModelConfig, "attention_layers", 16),
+        (ModelConfig, "attention_heads", 32),
+        (ModelConfig, "rnn_hidden", 2048),
+        (TransportConfig, "req_slots", 64),
+        (TransportConfig, "resp_slots", 64),
+        (CoordinatorRuntimeConfig, "num_workers", 64),
+        (TrainConfig, "rollout_steps", 8192),
+        (TrainConfig, "minibatch_size", 8192),
+        (TrainConfig, "epochs", 32),
+        (TrainConfig, "sequence_length", 2048),
+        (TrainConfig, "burn_in", 2048),
+    ],
+)
+def test_resource_dimensions_accept_maximum_and_reject_larger(
+    model_type: type[BaseModel],
+    field: str,
+    maximum: int,
+) -> None:
+    model_type.model_validate({field: maximum})
+
+    with pytest.raises(ValidationError):
+        model_type.model_validate({field: maximum + 1})
+
+
+def test_resource_aggregate_budgets_reject_unsafe_combinations() -> None:
+    with pytest.raises(ValidationError, match="shared-memory slot budget exceeded"):
+        TransportConfig(name="shm", req_slots=64, resp_slots=64)
+
+    with pytest.raises(ValidationError, match="model parameter budget exceeded"):
+        ModelConfig(entity_hidden=1024, attention_layers=16, rnn_hidden=2048)
+
+    with pytest.raises(ValidationError, match="training work budget exceeded"):
+        TrainConfig(rollout_steps=8192, epochs=32, coordinator={"num_workers": 32})
+
+    with pytest.raises(ValidationError, match="recurrent minibatch budget exceeded"):
+        TrainConfig(minibatch_size=8192, sequence_length=2048)
+
+    with pytest.raises(ValidationError, match="rollout buffer memory budget exceeded"):
+        TrainConfig(rollout_steps=8192, epochs=1, coordinator={"num_workers": 64})
+
+
 def test_security_helpers_validate_loopback_and_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
     assert validate_bind_address("127.0.0.1:5555", bind_scope="localhost") == "127.0.0.1:5555"
     with pytest.raises(ValueError):
         validate_bind_address("0.0.0.0:5555", bind_scope="localhost")
 
-    cfg = TrainConfig(security=SecurityConfig(require_token=True, auth_token_env="HKRL_TEST_TOKEN"))
-    monkeypatch.setenv("HKRL_TEST_TOKEN", "secret-token")
+    cfg = TrainConfig(security=SecurityConfig(require_token=True))
+    monkeypatch.setenv("HKRL_AUTH_TOKEN", "secret-token")
     assert resolve_auth_token(cfg) == "secret-token"
+
+    with pytest.raises(ValueError, match="auth_token_env"):
+        SecurityConfig(auth_token_env="HKRL_TEST_TOKEN")
