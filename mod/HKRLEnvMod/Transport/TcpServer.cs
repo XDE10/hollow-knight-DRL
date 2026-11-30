@@ -28,7 +28,7 @@ namespace HKRLEnvMod.Transport
     /// </summary>
     public sealed class TcpServer : IDisposable
     {
-        private const int MaxFrameBytes = 16 * 1024 * 1024;
+        private const int MaxFrameBytes = 1 * 1024 * 1024;
         private static readonly byte[] AuthPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH\0");
 
         private readonly IPAddress _address;
