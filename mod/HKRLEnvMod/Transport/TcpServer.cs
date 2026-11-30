@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -29,6 +30,9 @@ namespace HKRLEnvMod.Transport
     public sealed class TcpServer : IDisposable
     {
         private const int MaxFrameBytes = 1 * 1024 * 1024;
+        private const int AuthenticationTimeoutMilliseconds = 5_000;
+        private const int ClientIdleTimeoutMilliseconds = 30_000;
+        private const int FrameTimeoutMilliseconds = 5_000;
         private static readonly byte[] AuthPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH\0");
 
         private readonly IPAddress _address;
@@ -134,10 +138,7 @@ namespace HKRLEnvMod.Transport
 
                     using var client = listener.AcceptTcpClient();
                     ConfigureClient(client);
-                    ClearConnectionQueues();
-                    var sessionId = Interlocked.Increment(ref _sessionId);
-                    _client = client;
-                    ServeClient(client, sessionId);
+                    ServeClient(client);
                 }
                 catch (SocketException)
                 {
@@ -148,7 +149,11 @@ namespace HKRLEnvMod.Transport
                 }
                 catch (ObjectDisposedException)
                 {
-                    return;
+                    if (!_running)
+                    {
+                        return;
+                    }
+                    CloseClient();
                 }
                 catch (IOException)
                 {
@@ -175,14 +180,35 @@ namespace HKRLEnvMod.Transport
             OutboundResponses.Enqueue(new QueuedFrame(sessionId, frame));
         }
 
-        private void ServeClient(TcpClient client, long sessionId)
+        private void ServeClient(TcpClient client)
         {
             using var stream = client.GetStream();
-            var authenticated = _authToken == null;
+            if (!AuthenticateClient(client, stream)
+                || !_running
+                || IsClientDisconnected(client))
+            {
+                return;
+            }
+
+            long sessionId;
+            lock (_gate)
+            {
+                if (!_running)
+                {
+                    return;
+                }
+
+                ClearConnectionQueues();
+                sessionId = Interlocked.Increment(ref _sessionId);
+                _client = client;
+            }
+
+            var authenticated = true;
+            var idleDeadline = DeadlineAfter(ClientIdleTimeoutMilliseconds);
 
             while (_running && client.Connected)
             {
-                if (IsClientDisconnected(client))
+                if (IsDeadlineExpired(idleDeadline) || IsClientDisconnected(client))
                 {
                     return;
                 }
@@ -198,11 +224,12 @@ namespace HKRLEnvMod.Transport
                     continue;
                 }
 
-                var payload = ReadFrame(stream);
+                var payload = ReadFrame(client, stream, DeadlineAfter(FrameTimeoutMilliseconds));
                 if (payload == null)
                 {
                     return;
                 }
+                idleDeadline = DeadlineAfter(ClientIdleTimeoutMilliseconds);
 
                 if (IsAuthFrame(payload))
                 {
@@ -221,6 +248,20 @@ namespace HKRLEnvMod.Transport
 
                 InboundRequests.Enqueue(new QueuedFrame(sessionId, payload));
             }
+        }
+
+        private bool AuthenticateClient(TcpClient client, NetworkStream stream)
+        {
+            if (_authToken == null)
+            {
+                return true;
+            }
+
+            var payload = ReadFrame(
+                client,
+                stream,
+                DeadlineAfter(AuthenticationTimeoutMilliseconds));
+            return payload != null && IsAuthFrame(payload) && ValidateAuthFrame(payload);
         }
 
         private static bool IsClientDisconnected(TcpClient client)
@@ -253,10 +294,10 @@ namespace HKRLEnvMod.Transport
             }
         }
 
-        private static byte[]? ReadFrame(NetworkStream stream)
+        private byte[]? ReadFrame(TcpClient client, NetworkStream stream, long deadline)
         {
             var header = new byte[sizeof(int)];
-            if (!ReadExact(stream, header, header.Length))
+            if (!ReadExact(client, stream, header, header.Length, deadline))
             {
                 return null;
             }
@@ -273,7 +314,7 @@ namespace HKRLEnvMod.Transport
             }
 
             var payload = new byte[length];
-            return ReadExact(stream, payload, payload.Length) ? payload : null;
+            return ReadExact(client, stream, payload, payload.Length, deadline) ? payload : null;
         }
 
         private bool ValidateAuthFrame(byte[] payload)
@@ -317,11 +358,27 @@ namespace HKRLEnvMod.Transport
             return true;
         }
 
-        private static bool ReadExact(Stream stream, byte[] buffer, int length)
+        private bool ReadExact(
+            TcpClient client,
+            NetworkStream stream,
+            byte[] buffer,
+            int length,
+            long deadline)
         {
             var offset = 0;
-            while (offset < length)
+            while (_running && offset < length)
             {
+                if (IsDeadlineExpired(deadline) || IsClientDisconnected(client))
+                {
+                    return false;
+                }
+
+                if (!stream.DataAvailable)
+                {
+                    Thread.Sleep(1);
+                    continue;
+                }
+
                 var read = stream.Read(buffer, offset, length - offset);
                 if (read == 0)
                 {
@@ -331,7 +388,18 @@ namespace HKRLEnvMod.Transport
                 offset += read;
             }
 
-            return true;
+            return offset == length;
+        }
+
+        private static long DeadlineAfter(int timeoutMilliseconds)
+        {
+            return Stopwatch.GetTimestamp()
+                + (long)(timeoutMilliseconds * (double)Stopwatch.Frequency / 1000.0);
+        }
+
+        private static bool IsDeadlineExpired(long deadline)
+        {
+            return Stopwatch.GetTimestamp() >= deadline;
         }
 
         private void CloseClient()
