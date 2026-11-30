@@ -1,6 +1,6 @@
 """hkrl — Hollow Knight reinforcement learning package.
 
-Layout (see ../../../README.md):
+Layout (see ../../README.md):
 
     protocol      wire constants + (de)serialization helpers over schema/hkrl.fbs
     transport/    pluggable Transport (tcp, shared_memory)

@@ -29,12 +29,11 @@ jobs:
         uses: conda-incubator/setup-miniconda@v4
         with:
           miniforge-version: latest
-          environment-file: src/environment-mod-build.yml
+          environment-file: environment-mod-build.yml
           activate-environment: hkrl-mod-build
           auto-activate: false
           mamba-version: "*"
           use-mamba: true
 
       - name: Build HKRLEnvMod with CI stubs
-        working-directory: src
         run: conda run -n hkrl-mod-build bash scripts/build_mod_ci.sh
