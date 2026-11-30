@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -28,25 +28,30 @@ namespace HKRLEnvMod.Transport
     /// </summary>
     public sealed class TcpServer : IDisposable
     {
-        private const int MaxFrameBytes = 16 * 1024 * 1024;
+        private const int MaxRequestFrameBytes = 64 * 1024;
+        private const int MaxResponseFrameBytes = 16 * 1024 * 1024;
+        private const int MaxPendingInboundFrames = 8;
+        private const int MaxPendingInboundBytes = MaxPendingInboundFrames * MaxRequestFrameBytes;
+        private const int MaxPendingOutboundFrames = 8;
+        private const int MaxPendingOutboundBytes = MaxResponseFrameBytes + sizeof(int);
+        private const int MaxOutboundFramesPerPass = 4;
         private static readonly byte[] AuthPrefix = Encoding.ASCII.GetBytes("HKRL_AUTH\0");
 
         private readonly IPAddress _address;
         private readonly int _port;
         private readonly string? _authToken;
         private readonly object _gate = new();
+        private readonly object _queueGate = new();
+        private readonly Queue<QueuedFrame> _inboundRequests = new();
+        private readonly Queue<QueuedFrame> _outboundResponses = new();
 
         private TcpListener? _listener;
         private volatile TcpClient? _client;
         private Thread? _thread;
         private volatile bool _running;
         private long _sessionId;
-
-        /// <summary>Inbound StepRequest frames, drained by the main thread.</summary>
-        public readonly ConcurrentQueue<QueuedFrame> InboundRequests = new();
-
-        /// <summary>Outbound StepResponse frames, filled by the main thread.</summary>
-        public readonly ConcurrentQueue<QueuedFrame> OutboundResponses = new();
+        private int _pendingInboundBytes;
+        private int _pendingOutboundBytes;
 
         public TcpServer(string host = "127.0.0.1", int port = 5555, string? authToken = null)
         {
@@ -128,9 +133,18 @@ namespace HKRLEnvMod.Transport
 
                     using var client = listener.AcceptTcpClient();
                     ConfigureClient(client);
-                    ClearConnectionQueues();
-                    var sessionId = Interlocked.Increment(ref _sessionId);
-                    _client = client;
+                    long sessionId;
+                    lock (_gate)
+                    {
+                        if (!_running)
+                        {
+                            return;
+                        }
+
+                        ClearConnectionQueues();
+                        sessionId = Interlocked.Increment(ref _sessionId);
+                        _client = client;
+                    }
                     ServeClient(client, sessionId);
                 }
                 catch (SocketException)
@@ -142,7 +156,11 @@ namespace HKRLEnvMod.Transport
                 }
                 catch (ObjectDisposedException)
                 {
-                    return;
+                    if (!_running)
+                    {
+                        return;
+                    }
+                    CloseClient();
                 }
                 catch (IOException)
                 {
@@ -166,7 +184,51 @@ namespace HKRLEnvMod.Transport
 
         public void EnqueueResponse(long sessionId, byte[] frame)
         {
-            OutboundResponses.Enqueue(new QueuedFrame(sessionId, frame));
+            if (!IsCurrentSession(sessionId))
+            {
+                return;
+            }
+
+            if (!TryEnqueueOutbound(new QueuedFrame(sessionId, frame)))
+            {
+                DisconnectClient(sessionId);
+            }
+        }
+
+        internal bool TryPeekRequest(out QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_inboundRequests.Count == 0)
+                {
+                    frame = default;
+                    return false;
+                }
+
+                frame = _inboundRequests.Peek();
+                return true;
+            }
+        }
+
+        internal bool TryDequeueRequest(out QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_inboundRequests.Count == 0)
+                {
+                    frame = default;
+                    return false;
+                }
+
+                frame = _inboundRequests.Dequeue();
+                _pendingInboundBytes -= frame.Payload.Length;
+                return true;
+            }
+        }
+
+        internal void DisconnectSession(long sessionId)
+        {
+            DisconnectClient(sessionId);
         }
 
         private void ServeClient(TcpClient client, long sessionId)
@@ -200,6 +262,11 @@ namespace HKRLEnvMod.Transport
 
                 if (IsAuthFrame(payload))
                 {
+                    if (authenticated)
+                    {
+                        return;
+                    }
+
                     authenticated = ValidateAuthFrame(payload);
                     if (!authenticated)
                     {
@@ -213,7 +280,10 @@ namespace HKRLEnvMod.Transport
                     return;
                 }
 
-                InboundRequests.Enqueue(new QueuedFrame(sessionId, payload));
+                if (!TryEnqueueInbound(new QueuedFrame(sessionId, payload)))
+                {
+                    return;
+                }
             }
         }
 
@@ -236,7 +306,11 @@ namespace HKRLEnvMod.Transport
 
         private void DrainOutbound(NetworkStream stream, long sessionId)
         {
-            while (_running && OutboundResponses.TryDequeue(out var frame))
+            for (var sent = 0;
+                sent < MaxOutboundFramesPerPass
+                    && _running
+                    && TryDequeueOutbound(out var frame);
+                sent++)
             {
                 if (frame.SessionId != sessionId)
                 {
@@ -261,13 +335,67 @@ namespace HKRLEnvMod.Transport
             }
 
             var length = BitConverter.ToInt32(header, 0);
-            if (length <= 0 || length > MaxFrameBytes)
+            if (length <= 0 || length > MaxRequestFrameBytes)
             {
                 throw new IOException($"invalid frame length: {length}");
             }
 
             var payload = new byte[length];
             return ReadExact(stream, payload, payload.Length) ? payload : null;
+        }
+
+        private bool TryEnqueueInbound(QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_inboundRequests.Count >= MaxPendingInboundFrames
+                    || _pendingInboundBytes > MaxPendingInboundBytes - frame.Payload.Length)
+                {
+                    return false;
+                }
+
+                _inboundRequests.Enqueue(frame);
+                _pendingInboundBytes += frame.Payload.Length;
+                return true;
+            }
+        }
+
+        private bool TryEnqueueOutbound(QueuedFrame frame)
+        {
+            var frameBytes = frame.Payload.Length;
+            if (frameBytes > MaxResponseFrameBytes + sizeof(int))
+            {
+                return false;
+            }
+
+            lock (_queueGate)
+            {
+                if (_outboundResponses.Count >= MaxPendingOutboundFrames
+                    || _pendingOutboundBytes > MaxPendingOutboundBytes - frameBytes)
+                {
+                    return false;
+                }
+
+                _outboundResponses.Enqueue(frame);
+                _pendingOutboundBytes += frameBytes;
+                return true;
+            }
+        }
+
+        private bool TryDequeueOutbound(out QueuedFrame frame)
+        {
+            lock (_queueGate)
+            {
+                if (_outboundResponses.Count == 0)
+                {
+                    frame = default;
+                    return false;
+                }
+
+                frame = _outboundResponses.Dequeue();
+                _pendingOutboundBytes -= frame.Payload.Length;
+                return true;
+            }
         }
 
         private bool ValidateAuthFrame(byte[] payload)
@@ -330,19 +458,41 @@ namespace HKRLEnvMod.Transport
 
         private void CloseClient()
         {
-            var client = _client;
-            _client = null;
-            ClearConnectionQueues();
+            TcpClient? client;
+            lock (_gate)
+            {
+                client = _client;
+                _client = null;
+                ClearConnectionQueues();
+            }
             client?.Close();
+        }
+
+        private void DisconnectClient(long sessionId)
+        {
+            TcpClient? client;
+            lock (_gate)
+            {
+                client = _client;
+                if (client == null || sessionId != CurrentSessionId)
+                {
+                    return;
+                }
+
+                _client = null;
+                ClearConnectionQueues();
+            }
+            client.Close();
         }
 
         private void ClearConnectionQueues()
         {
-            while (InboundRequests.TryDequeue(out _))
+            lock (_queueGate)
             {
-            }
-            while (OutboundResponses.TryDequeue(out _))
-            {
+                _inboundRequests.Clear();
+                _outboundResponses.Clear();
+                _pendingInboundBytes = 0;
+                _pendingOutboundBytes = 0;
             }
         }
 
