@@ -34,6 +34,7 @@ from hkrl.utils.config import load_task_config, load_train_config
 from hkrl.utils.live_tuning import atomic_write_json
 from hkrl.utils.logging import JsonlSink
 from hkrl.utils.registry import get
+from hkrl.utils.secure_files import read_bytes_no_follow
 from hkrl.utils.seeding import seed_everything
 
 
@@ -124,9 +125,10 @@ class LocalSession:
         if meta is None:
             return False
         path = self.registry.resolve_path(meta)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != meta.sha256:
+        payload = read_bytes_no_follow(path)
+        if hashlib.sha256(payload).hexdigest() != meta.sha256:
             raise ValueError("checkpoint hash mismatch")
-        state = torch.load(path, map_location="cpu", weights_only=True)
+        state = torch.load(io.BytesIO(payload), map_location="cpu", weights_only=True)
         if state.get("run_identity") != self.identity:
             raise ValueError("checkpoint does not belong to this run")
         model.load_state_dict(state["model_state_dict"], strict=True)

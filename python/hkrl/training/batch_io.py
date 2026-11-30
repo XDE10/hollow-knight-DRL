@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from hkrl.training.rollout_buffer import RolloutBatch
+from hkrl.utils.secure_files import atomic_write_bytes
 
 BATCH_FORMAT_VERSION = 4
 
@@ -63,12 +64,7 @@ def save_serialized_rollout_batch(path: str | Path, payload: bytes) -> Path:
     payload for disk and network.
     """
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.tmp")
-
-    with open(tmp, "wb") as fh:
-        fh.write(payload)
-    tmp.replace(target)
+    atomic_write_bytes(target, payload)
     return target
 
 
