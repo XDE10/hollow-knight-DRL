@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.error import HTTPError
 from urllib.parse import quote, urljoin, urlparse
-from urllib.request import ProxyHandler, Request, build_opener, url2pathname, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, url2pathname
 
 import torch
 
@@ -127,6 +127,27 @@ class CheckpointClient:
             _checkpoint_url(self._base_url, meta.path),
             auth_token=self.auth_token,
             timeout_s=self.timeout_s,
+        )
+
+
+class _NoCheckpointRedirectHandler(HTTPRedirectHandler):
+    """Reject redirects before urllib can copy credentials to another request."""
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        raise HTTPError(
+            req.full_url,
+            code,
+            "checkpoint registry redirects are not allowed",
+            headers,
+            fp,
         )
 
 
@@ -260,12 +281,28 @@ def _http_get_bytes(url: str, *, auth_token: str | None, timeout_s: float) -> by
     if auth_token is not None:
         headers["Authorization"] = f"Bearer {auth_token}"
     request = Request(url, headers=headers)
+    handlers: list[Any] = [_NoCheckpointRedirectHandler()]
     if _bypass_proxy(url):
-        opener = build_opener(ProxyHandler({}))
-        with opener.open(request, timeout=timeout_s) as response:
-            return response.read()
-    with urlopen(request, timeout=timeout_s) as response:
+        handlers.insert(0, ProxyHandler({}))
+    opener = build_opener(*handlers)
+    with opener.open(request, timeout=timeout_s) as response:
+        if _http_origin(response.geturl()) != _http_origin(url):
+            raise ValueError("checkpoint response escaped request origin")
         return response.read()
+
+
+def _http_origin(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or parsed.hostname is None:
+        raise ValueError("checkpoint response URL must use HTTP(S) with a host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("checkpoint response URL has an invalid port") from exc
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parsed.hostname.lower(), port
 
 
 def _bypass_proxy(url: str) -> bool:
