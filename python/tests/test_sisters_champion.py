@@ -374,7 +374,7 @@ def test_elite_pool_rejects_artifact_path_traversal(
     base_row = {"win": True, "seed": 7}
 
     for folder in ("../outside", str(outside.resolve())):
-        with pytest.raises(ValueError, match="relative path|unsafe path component"):
+        with pytest.raises(ValueError, match=r"relative path|unsafe path component"):
             update_elite_pool(elite, [{**base_row, "folder": folder}], rollouts, 1)
 
     source = rollouts / "games/7-policy/attempt-1/game"
@@ -388,7 +388,9 @@ def test_elite_pool_rejects_artifact_path_traversal(
             json.dumps([{"file": tape_name, "tape_sha256": external_hash}]),
             encoding="utf-8",
         )
-        with pytest.raises(ValueError, match="relative path|unsafe path component|without separators"):
+        with pytest.raises(
+            ValueError, match=r"relative path|unsafe path component|without separators"
+        ):
             update_elite_pool(elite, [row], rollouts, 1)
     assert external_tape.read_bytes() == b"outside tape"
     assert not (elite / "r01_s7").exists()
