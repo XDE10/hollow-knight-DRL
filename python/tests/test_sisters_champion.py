@@ -237,6 +237,33 @@ def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert all(row["mod_sha256"] == _sha256(mod) for row in output)
 
 
+def test_parallel_lane_stages_its_own_unity_boot_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    import eval_parallel
+
+    game = tmp_path / "original"
+    data = game / "hollow_knight_Data"
+    data.mkdir(parents=True)
+    (game / "hollow_knight.x86_64").write_bytes(b"game")
+    source_config = data / "boot.config"
+    source_config.write_text("single-instance=\nother-setting=1\n", encoding="utf-8")
+    (data / "Managed").mkdir()
+    links = {}
+
+    def record_link(path, target, target_is_directory=False):
+        links[path] = target
+
+    monkeypatch.setattr(Path, "symlink_to", record_link)
+    for lane_name in ("one", "two"):
+        staged = eval_parallel.stage_lane_game(game, tmp_path / lane_name)
+        staged_data = staged / "hollow_knight_Data"
+        assert (staged_data / "boot.config").read_text(encoding="utf-8") == "other-setting=1\n"
+        assert links[staged_data / "Managed"] == data / "Managed"
+    assert source_config.read_text(encoding="utf-8") == "single-instance=\nother-setting=1\n"
+
+
 def test_steam_vdf_parser_discovers_cross_drive_libraries(tmp_path: Path) -> None:
     """Verify Steam libraryfolders.vdf parsing discovers games on arbitrary drives."""
     scripts_root = str(REPO_ROOT / "scripts")

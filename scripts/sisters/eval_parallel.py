@@ -54,7 +54,7 @@ def compute_no_hit_win(g: dict[str, Any]) -> bool:
     return bool(g.get("win") and int(g.get("hp", 0)) == 9 and dmg == 0)
 
 
-def wait_for_port(port: int, proc: subprocess.Popen, timeout_s: float = 150.0) -> bool:
+def wait_for_port(port: int, proc: subprocess.Popen, timeout_s: float = 240.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -96,7 +96,7 @@ def kill_proc_tree(proc: subprocess.Popen) -> None:
 
 
 def stage_lane_game(game_root: Path, lane_root: Path) -> Path:
-    """Create an isolated per-lane game dir (14KB exe copy + symlinks) to bypass Unity's SingleInstance unity.lock."""
+    """Stage each Unity player with its own boot config and link the shared assets."""
     game_dir = lane_root / "game"
     game_dir.mkdir(parents=True, exist_ok=True)
     lock_file = game_dir / "unity.lock"
@@ -115,6 +115,19 @@ def stage_lane_game(game_root: Path, lane_root: Path) -> Path:
             if not dst.is_file() or dst.stat().st_size != item.stat().st_size:
                 shutil.copy2(item, dst)
                 os.chmod(dst, 0o755)
+        elif item.name == "hollow_knight_Data" and item.is_dir():
+            dst.mkdir(exist_ok=True)
+            for asset in item.iterdir():
+                link = dst / asset.name
+                if asset.name == "boot.config":
+                    lines = asset.read_text(encoding="utf-8").splitlines()
+                    link.write_text(
+                        "\n".join(line for line in lines if "single-instance" not in line.lower())
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                elif not link.exists() and not link.is_symlink():
+                    link.symlink_to(asset, target_is_directory=asset.is_dir())
         else:
             if not dst.exists() and not dst.is_symlink():
                 os.symlink(item, dst)
@@ -310,7 +323,7 @@ def run_single_episode(
                 start_new_session=True,
             )
         try:
-            if not wait_for_port(port, proc, timeout_s=120.0):
+            if not wait_for_port(port, proc):
                 gp_tail = game_proc_log.read_text(encoding="utf-8", errors="ignore")[-600:] if game_proc_log.is_file() else ""
                 ulog = ep_dir / "unity.log"
                 u_tail = ulog.read_text(encoding="utf-8", errors="ignore")[-800:] if ulog.is_file() else "(no unity.log)"
