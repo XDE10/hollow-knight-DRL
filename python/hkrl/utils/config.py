@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hkrl.spaces import DEFAULT_N_MACROS
 
+AUTH_TOKEN_ENV = "HKRL_AUTH_TOKEN"
+
 
 class StrictConfigModel(BaseModel):
     """Config base that rejects unknown keys instead of silently ignoring typos."""
@@ -134,7 +136,7 @@ class SecurityConfig(StrictConfigModel):
 
     bind_scope: Literal["lan", "localhost"] = "lan"
     require_token: bool = False
-    auth_token_env: str = Field(default="HKRL_AUTH_TOKEN", min_length=1)
+    auth_token_env: Literal["HKRL_AUTH_TOKEN"] = AUTH_TOKEN_ENV
 
 
 class TrainConfig(StrictConfigModel):
@@ -284,18 +286,17 @@ def resolve_auth_token(
     """Resolve the TCP auth token required by a TrainConfig.
 
     Returns ``None`` when token auth is disabled. When
-    ``security.require_token`` is true, the token must be present in
-    ``security.auth_token_env`` and must not be empty.
+    ``security.require_token`` is true, the token must be present in the fixed
+    ``HKRL_AUTH_TOKEN`` environment variable and must not be empty.
     """
     if not config.security.require_token:
         return None
 
     env = os.environ if environ is None else environ
-    token = env.get(config.security.auth_token_env)
+    token = env.get(AUTH_TOKEN_ENV)
     if token is None or token == "":
         raise ValueError(
-            "security.require_token is true but environment variable "
-            f"{config.security.auth_token_env!r} is not set"
+            f"security.require_token is true but environment variable {AUTH_TOKEN_ENV!r} is not set"
         )
     return token
 
