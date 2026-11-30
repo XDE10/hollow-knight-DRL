@@ -39,13 +39,15 @@ import numpy as np
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "python") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "python"))
-if str(REPO_ROOT / "scripts/sisters") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "scripts/sisters"))
+for _p in (REPO_ROOT / "scripts", REPO_ROOT / "scripts/sisters"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 from hkrl.env import HKRLEnv
 from hkrl.protocol import RewardEventKind as K
 from hkrl.transport.factory import make_transport
 from hkrl.utils.config import load_task_config, load_train_config
+from install_mod import require_installed_mod
 
 from play import (
     DEFAULT_MODEL,
@@ -574,15 +576,13 @@ def record_single_session(
     tail_seconds: float | None = None,
 ) -> list[EpisodeOutcome]:
     exe = find_game_exe(game_root)
-    mod_dll = game_root / "hollow_knight_Data/Managed/Mods/HKRLEnvMod/HKRLEnvMod.dll"
-    if not mod_dll.is_file():
-        raise FileNotFoundError(f"HKRLEnvMod.dll not found at {mod_dll}")
+    require_installed_mod(game_root)
 
     cfg = load_train_config(str(DEFAULT_TRAIN_CFG))
     task = load_task_config(str(DEFAULT_TASK_CFG))
     runtime_conf = read_runtime_conf(game_root)
     eff_port = resolve_port(port, runtime_conf, default=cfg.transport.port)
-    eff_slot, _ = discover_save_slot(save_slot, runtime_conf)
+    eff_slot, _ = discover_save_slot(save_slot, runtime_conf, use_save_dir_override=False)
 
     env_vars = dict(os.environ)
     for k in list(env_vars):

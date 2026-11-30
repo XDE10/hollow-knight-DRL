@@ -15,9 +15,8 @@ env/
 htmlcov/
 *.so
 
-# ---- Generated schema bindings (regenerate via `make gen-schema`) ----
+# ---- Generated C# schema bindings (Python bindings ship with the package) ----
 schema/gen/
-python/hkrl/schema/HKRL/
 mod/HKRLEnvMod/Schema/HKRL/
 
 # ---- ML artifacts (large binaries distributed via GitHub Releases) ----

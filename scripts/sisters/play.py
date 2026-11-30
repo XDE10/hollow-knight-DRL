@@ -9,7 +9,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,6 @@ import sys
 import tempfile
 import time
 from typing import Any
-import urllib.request
 
 import numpy as np
 
@@ -29,10 +27,19 @@ for _p in (REPO_ROOT / "python", REPO_ROOT / "scripts"):
         sys.path.insert(0, str(_p))
 
 from hkrl.env import HKRLEnv
+from hkrl.protocol import Command, encode_step_request
 from hkrl.protocol import RewardEventKind as K
 from hkrl.transport.factory import make_transport
 from hkrl.utils.config import load_task_config, load_train_config
-from install_mod import discover_hollow_knight, discover_save_slot, install_mod, resolve_port
+from install_mod import (
+    discover_hollow_knight,
+    discover_save_slot,
+    download_verified,
+    install_mod,
+    require_installed_mod,
+    resolve_port,
+    sha256_file as _sha256,
+)
 
 discover_game_root = discover_hollow_knight
 
@@ -47,40 +54,34 @@ DEFAULT_TRAIN_CFG = REPO_ROOT / "configs/sisters_train.yaml"
 DEFAULT_TASK_CFG = REPO_ROOT / "configs/sisters_task.yaml"
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def ensure_default_model(model_path: Path) -> Path:
-    """Auto-download the frozen champion binary from GitHub Releases on first run if absent."""
-    if model_path.is_file() and model_path.stat().st_size > 0:
-        return model_path
-    if model_path.resolve() != DEFAULT_MODEL.resolve():
-        raise FileNotFoundError(f"Champion model not found: {model_path}")
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = model_path.with_suffix(".bin.download")
-    print(f"[HKRL] Downloading frozen champion binary from GitHub Releases -> {model_path} ...", flush=True)
-    urllib.request.urlretrieve(DEFAULT_MODEL_URL, tmp)
-    digest = _sha256(tmp)
-    if digest != DEFAULT_MODEL_SHA256:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Downloaded champion SHA-256 mismatch: {digest} != {DEFAULT_MODEL_SHA256}")
-    tmp.replace(model_path)
-    print(f"[HKRL] Verified champion binary (sha256={digest[:12]})", flush=True)
+    """Resolve a custom model or verify the pinned champion, downloading it if needed."""
+    model_path = Path(os.path.abspath(model_path.expanduser()))
+    if model_path == DEFAULT_MODEL:
+        if not model_path.is_file() or _sha256(model_path) != DEFAULT_MODEL_SHA256:
+            print(f"[HKRL] Downloading verified champion -> {model_path}", flush=True)
+            download_verified(DEFAULT_MODEL_URL, model_path, DEFAULT_MODEL_SHA256)
+    elif not model_path.is_file() or not model_path.stat().st_size:
+        raise FileNotFoundError(f"Champion model missing or empty: {model_path}")
     return model_path
 
 
+def verify_unity_seed(receipt: Path, episode_id: int, seed: int) -> int:
+    try:
+        actual = [int(line) for line in receipt.read_text(encoding="utf-8-sig").splitlines()]
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Could not read the Unity seed receipt: {receipt}") from exc
+    if actual != [episode_id, seed]:
+        raise RuntimeError(f"Unity seed receipt {actual} differs from [{episode_id}, {seed}].")
+    return actual[1]
+
+
 def find_game_exe(game_root: Path) -> Path:
-    names = ("hollow_knight.exe", "hollow_knight.x86_64") if os.name == "nt" else ("hollow_knight.x86_64", "hollow_knight.exe")
-    for name in names:
-        exe = game_root / name
-        if exe.is_file():
-            return exe
-    raise FileNotFoundError(f"Hollow Knight executable not found in {game_root}")
+    name = "hollow_knight.exe" if os.name == "nt" else "hollow_knight.x86_64"
+    exe = game_root / name
+    if not exe.is_file():
+        raise FileNotFoundError(f"Expected the native Hollow Knight executable: {exe}")
+    return exe
 
 
 def read_runtime_conf(game_root: Path) -> dict[str, str]:
@@ -122,6 +123,7 @@ def run_episodes(
     width: int,
     height: int,
     auto_install_mod: bool = False,
+    preflight: bool = False,
 ) -> list[dict[str, Any]]:
     # Validate configs & files BEFORE spawning Hollow Knight so errors never leave orphan windows
     cfg = load_train_config(str(DEFAULT_TRAIN_CFG))
@@ -137,26 +139,35 @@ def run_episodes(
     if task.action.enable_macro_actions:
         noop["macro"] = 0
 
+    if episodes < 1 or not 0 <= first_seed <= 2**31 - episodes:
+        raise ValueError("Use a positive episode count and seeds within Unity's nonnegative Int32 range.")
+    encode_step_request(command=Command.RESET, task_id=task.wire_id, task_scene=task.scene)
     exe = find_game_exe(game_root)
-    mod_dll = game_root / "hollow_knight_Data/Managed/Mods/HKRLEnvMod/HKRLEnvMod.dll"
-    if not mod_dll.is_file():
-        if auto_install_mod:
-            install_mod(game_root)
-        else:
-            raise FileNotFoundError(
-                f"HKRLEnvMod.dll not found at {mod_dll}.\n"
-                "Run `python scripts/install_mod.py` (or pass --auto-install-mod) to install it automatically."
-            )
 
     runtime_conf = read_runtime_conf(game_root)
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("--port must be within 1–65535.")
     eff_port = resolve_port(port, runtime_conf, default=cfg.transport.port)
-    eff_slot, found_slots = discover_save_slot(save_slot, runtime_conf)
-    if save_slot is None:
-        slot_note = f"found slots {found_slots}" if found_slots else "no local user*.dat found, fallback"
-        print(
-            f"[HKRL] Save slot: {eff_slot} ({slot_note}; pass --save-slot N or set HKRL_SAVE_SLOT to override)",
-            flush=True,
-        )
+    eff_slot, found_slots = discover_save_slot(
+        save_slot, runtime_conf, use_save_dir_override=False
+    )
+    print(f"[HKRL] Save slot: {eff_slot} (found {found_slots})", flush=True)
+    try:
+        mod_dll = require_installed_mod(game_root)
+    except FileNotFoundError:
+        if not auto_install_mod:
+            raise
+        mod_dll = install_mod(game_root)
+    model_bin = ensure_default_model(model_bin)
+    model_sha = _sha256(model_bin)
+    mod_sha = _sha256(mod_dll)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(("127.0.0.1", eff_port)) == 0:
+            raise RuntimeError(f"TCP port {eff_port} is already in use. Close the game or pass --port.")
+    if preflight:
+        print(f"[HKRL] Preflight passed: RESET encoding, Mod {mod_sha}, model {model_sha}", flush=True)
+        return []
 
     env_vars = dict(os.environ)
     for k in list(env_vars):
@@ -165,6 +176,7 @@ def run_episodes(
 
     ledger_dir = tempfile.TemporaryDirectory(prefix="hkrl_play_")
     ledger_path = Path(ledger_dir.name) / "actor-ledger.txt"
+    seed_receipt = ledger_path.with_name("unity-seed.txt")
 
     env_vars.update(
         {
@@ -173,6 +185,9 @@ def run_episodes(
             "HKRL_SAVE_SLOT": str(eff_slot),
             "HKRL_NATIVE_ACTOR": str(model_bin.resolve()),
             "HKRL_NATIVE_ACTOR_LEDGER": str(ledger_path),
+            "HKRL_ARENA_BASE_SEED": str(first_seed),
+            "HKRL_ARENA_SEED_RECEIPT": str(seed_receipt),
+            "HKRL_DEVELOPMENT_SPEED": "1",
             "HKRL_SISTERS_NAIL_MULTIPLIER": "1",
             "SteamAppId": "367520",
             "SteamGameId": "367520",
@@ -194,7 +209,7 @@ def run_episodes(
         args.extend(["-batchmode", "-nographics"])
 
     print(
-        f"[HKRL] Launching Sisters Champion ({model_bin.name}, sha256={_sha256(model_bin)[:12]}) "
+        f"[HKRL] Launching Sisters Champion ({model_bin.name}, sha256={model_sha[:12]}) "
         f"on port {eff_port}, save slot {eff_slot} ({'headless' if headless else f'{width}x{height} windowed'})...",
         flush=True,
     )
@@ -209,15 +224,14 @@ def run_episodes(
                 "Verify HK Modding API + HKRLEnvMod.dll are installed (see docs/setup_guide.md)."
             )
 
-        if "HKRL_AUTH_TOKEN" in env_vars:
-            os.environ["HKRL_AUTH_TOKEN"] = env_vars["HKRL_AUTH_TOKEN"]
-        game = HKRLEnv(make_transport(cfg, port=eff_port), task, step_timeout_s=20.0)
+        game = HKRLEnv(make_transport(cfg, port=eff_port, environ=env_vars), task, step_timeout_s=20.0)
         dmg_names = {1: "BOSS_BODY", 2: "ENEMY_PROJECTILE", 3: "SPIKES", 4: "OTHER"}
 
         for ep_i in range(episodes):
             seed = first_seed + ep_i
             t0 = time.monotonic()
-            obs, _ = game.reset(seed=seed, options={"reset_timeout_s": 90.0})
+            obs, reset_info = game.reset(seed=seed, options={"reset_timeout_s": 90.0})
+            unity_seed = verify_unity_seed(seed_receipt, reset_info["episode_id"], seed)
             hp0, max_hp0, soul0 = (int(round(float(x))) for x in obs["player"][4:7])
             dmg_counts: dict[str, int] = {}
             win = False
@@ -245,6 +259,9 @@ def run_episodes(
             rec = {
                 "episode": ep_i + 1,
                 "seed": seed,
+                "unity_reset_seed": unity_seed,
+                "policy_sha256": model_sha,
+                "mod_sha256": mod_sha,
                 "initial_masks": hp0,
                 "initial_max_masks": max_hp0,
                 "initial_soul": soul0,
@@ -298,14 +315,18 @@ def main() -> None:
     ap.add_argument("--width", type=int, default=1280, help="Window width when not headless")
     ap.add_argument("--height", type=int, default=720, help="Window height when not headless")
     ap.add_argument("--auto-install-mod", action="store_true", help="Auto-download HKRLEnvMod.dll if missing")
+    ap.add_argument("--download-model", action="store_true", help="Verify or download the model and exit")
+    ap.add_argument("--preflight", action="store_true", help="Check files and protocol without starting the game")
     ap.add_argument("--output", type=Path, default=None, help="Optional JSON path to save episode results")
     args = ap.parse_args()
 
-    model_bin = ensure_default_model(args.model)
+    if args.download_model:
+        print(ensure_default_model(args.model))
+        return
     game_root = discover_hollow_knight(args.game_root)
     results = run_episodes(
         game_root=game_root,
-        model_bin=model_bin,
+        model_bin=args.model,
         episodes=args.episodes,
         first_seed=args.seed,
         port=args.port,
@@ -314,8 +335,9 @@ def main() -> None:
         width=args.width,
         height=args.height,
         auto_install_mod=args.auto_install_mod,
+        preflight=args.preflight,
     )
-    if args.output is not None:
+    if args.output is not None and not args.preflight:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
         print(f"[SAVED] {args.output}", flush=True)

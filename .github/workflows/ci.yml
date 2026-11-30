@@ -33,14 +33,15 @@ jobs:
           mamba-version: "*"
           use-mamba: true
 
-      - name: Show environment
+      - name: Test installed package before compiling any schema
         run: |
-          conda info
-          python -V
-          python -c "import hkrl; print(f'hkrl schema_version={hkrl.SCHEMA_VERSION}')"
+          python -m pytest python/tests/test_protocol.py
 
       - name: Set up C# FlatBuffers compiler
         run: conda env create -f environment-mod-build.yml
 
       - name: Run quality gate
-        run: make check
+        run: |
+          make check
+          git diff --exit-code -- python/hkrl/schema/HKRL
+          test -z "$(git ls-files --others --exclude-standard -- python/hkrl/schema/HKRL)"

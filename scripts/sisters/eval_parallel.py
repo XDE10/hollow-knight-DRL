@@ -1,7 +1,7 @@
 """High-Concurrency Native Linux Hollow Knight Runner (Eval + Closed-Loop Online No-Hit PPO).
 
 Spawns N parallel headless Hollow Knight Linux instances via Xvfb or -nographics
-with per-lane isolated XDG_CONFIG_HOME/HOME saves and unique TCP ports (5600..5600+N-1).
+with per-lane isolated XDG_CONFIG_HOME/HOME saves and dynamically allocated TCP ports.
 Supports:
   1) --mode smoke : 1-episode sanity verification (checks Mod, Unity seed, 1x speed).
   2) --mode eval  : High-concurrency multi-episode evaluation + scoring.
@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 import tempfile
 
@@ -30,7 +31,9 @@ from typing import Any
 
 import numpy as np
 import torch
-from install_mod import discover_save_slot, find_save_dir
+from hkrl.training.local_session import exclusive_game_lock
+from install_mod import discover_save_slot, find_save_dir, require_installed_mod
+from play import DEFAULT_MODEL, ensure_default_model, read_runtime_conf
 
 
 def sha256(path: Path) -> str:
@@ -103,7 +106,7 @@ def stage_lane_game(game_root: Path, lane_root: Path) -> Path:
         except OSError:
             pass
     for item in game_root.iterdir():
-        if item.name == "unity.lock":
+        if item.name in ("unity.lock", "steam_appid.txt"):
             continue
         dst = game_dir / item.name
         if item.name == "hollow_knight.x86_64":
@@ -122,44 +125,38 @@ def stage_lane_game(game_root: Path, lane_root: Path) -> Path:
 
 
 def stage_lane_saves(
-    game_root: Path,
+    primary: Path,
     lane_root: Path,
-    save_slot: int | None = None,
-) -> tuple[Path, Path, int]:
+) -> tuple[Path, Path]:
     home_dir = lane_root / "home"
     xdg_dir = lane_root / "xdg"
     save_dst = xdg_dir / "unity3d/Team Cherry/Hollow Knight"
     home_save_dst = home_dir / ".config/unity3d/Team Cherry/Hollow Knight"
 
-    # Prefer bundled game_root/hkrl_saves if present, else OS-standard user save directory
-    bundled_dir = game_root / "hkrl_saves"
-    src_dir = bundled_dir if bundled_dir.is_dir() else find_save_dir()
-    if src_dir is None or not src_dir.is_dir():
-        raise FileNotFoundError(
-            f"Could not find Hollow Knight save directory (checked {bundled_dir} and OS save dir). "
-            "Set HKRL_SAVE_DIR or place user<slot>.dat in <game-root>/hkrl_saves/."
-        )
-    eff_slot, _ = discover_save_slot(save_slot, save_dir=src_dir)
-    primary = src_dir / f"user{eff_slot}.dat"
-    if not primary.is_file():
-        raise FileNotFoundError(
-            f"Expected save file {primary} for slot {eff_slot}. Pass --save-slot N or set HKRL_SAVE_SLOT."
-        )
-
+    modded_json = primary.with_suffix(".modded.json")
     for d in (save_dst, home_save_dst):
         if d.exists():
             shutil.rmtree(d)
         d.mkdir(parents=True, exist_ok=True)
         shutil.copy2(primary, d / primary.name)
-        modded_json = src_dir / f"user{eff_slot}.modded.json"
         if modded_json.is_file():
             shutil.copy2(modded_json, d / modded_json.name)
-    return home_dir, xdg_dir, eff_slot
+    return home_dir, xdg_dir
+
+
+def evaluation_save(game_root: Path, save_slot: int | None) -> tuple[Path, int]:
+    bundled = game_root / "hkrl_saves"
+    source = find_save_dir() if os.environ.get("HKRL_SAVE_DIR") or not bundled.is_dir() else bundled
+    if source is None:
+        raise FileNotFoundError("No Hollow Knight save directory found. Set HKRL_SAVE_DIR for evaluation.")
+    slot, _ = discover_save_slot(save_slot, read_runtime_conf(game_root), save_dir=source)
+    return source / f"user{slot}.dat", slot
 
 
 def run_single_episode(
     *,
     lane_id: int,
+    lane_tmp: Path,
     seed: int,
     game_root: Path,
     repo_root: Path,
@@ -181,12 +178,13 @@ def run_single_episode(
     allow_eval_radiant: bool = False,
     save_slot: int | None = None,
 ) -> dict[str, Any]:
-    port = 5600 + lane_id
-    display_num = 100 + lane_id
     folder_slug = f"{seed}-{slot_name}-policy" if slot_name else f"{seed}-policy"
     base = run_dir / f"games/{folder_slug}"
     res_file = base / "result.json"
     actor_sha = sha256(actor_bin)
+    save_file, eff_slot = evaluation_save(game_root, save_slot)
+    sidecar = save_file.with_suffix(".modded.json")
+    save_identity = [sha256(save_file), sha256(sidecar) if sidecar.is_file() else None]
     eff_radiant = int(radiant_max_trio_hits) if (mode == "ppo" or allow_eval_radiant) else 0
     eff_p1_only = bool(p1_only)
     if res_file.is_file():
@@ -194,6 +192,8 @@ def run_single_episode(
         cache_ok = (
             r.get("policy_sha256") == actor_sha
             and r.get("mod_sha256") == mod_sha
+            and r.get("save_slot") == eff_slot
+            and r.get("save_sha256") == save_identity
             and r.get("mode") in (None, mode)
             and int(r.get("radiant_max_trio_hits", 0)) == eff_radiant
             and bool(r.get("p1_only", False)) == eff_p1_only
@@ -221,10 +221,6 @@ def run_single_episode(
                         part.replace(res_file)
             return r
         res_file.unlink(missing_ok=True)
-    steam_appid_file = game_root / "steam_appid.txt"
-    if not steam_appid_file.is_file():
-        steam_appid_file.write_text("367520\n", encoding="utf-8")
-    lane_tmp = Path(tempfile.gettempdir()) / f"hkrl-lane-{lane_id}"
     lane_game_dir = stage_lane_game(game_root, lane_tmp)
     exe = lane_game_dir / "hollow_knight.x86_64"
     lane_tmpdir = lane_tmp / "tmp"
@@ -232,6 +228,10 @@ def run_single_episode(
 
     last_err = ""
     for attempt in range(1, max_attempts + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        token = secrets.token_hex(32)
         ep_dir = base / f"attempt-{attempt}"
         if ep_dir.exists():
             shutil.rmtree(ep_dir)
@@ -239,7 +239,7 @@ def run_single_episode(
         native_dir = ep_dir / "native"
         native_dir.mkdir(exist_ok=True)
 
-        home_dir, xdg_dir, eff_slot = stage_lane_saves(game_root, lane_tmp, save_slot=save_slot)
+        home_dir, xdg_dir = stage_lane_saves(save_file, lane_tmp)
         env = dict(os.environ)
         for k in list(env):
             if k.startswith("HKRL_NATIVE_") or k == "HKRL_TACTICS_POLICY":
@@ -265,6 +265,7 @@ def run_single_episode(
                 "HKRL_SAVE_SLOT": str(eff_slot),
                 "HKRL_HOST": "127.0.0.1",
                 "HKRL_PORT": str(port),
+                "HKRL_AUTH_TOKEN": token,
                 "SDL_AUDIODRIVER": "dummy",
             }
         )
@@ -293,12 +294,7 @@ def run_single_episode(
             game_args.insert(2 if not no_batchmode else 1, "-nographics")
             cmd = game_args
         else:
-            for stale in (Path(f"/tmp/.X{display_num}-lock"), Path(f"/tmp/.X11-unix/X{display_num}")):
-                try:
-                    stale.unlink()
-                except OSError:
-                    pass
-            cmd = ["xvfb-run", "-n", str(display_num), "-s", "-screen 0 384x216x24 -ac +extension GLX +render -noreset -nolisten tcp", *game_args]
+            cmd = ["xvfb-run", "--auto-servernum", "-s", "-screen 0 384x216x24 -ac +extension GLX +render -noreset -nolisten tcp", *game_args]
 
         t0 = time.monotonic()
         if attempt == 1 and lane_id > 0:
@@ -326,7 +322,8 @@ def run_single_episode(
             print(f"  [lane={lane_id:02d}] seed={seed} port={port} ready in {time.monotonic()-t0:.1f}s (fighting...)", flush=True)
 
             py_env = dict(os.environ)
-            py_env["PYTHONPATH"] = f"{repo_root / 'python'}:{repo_root / 'scripts'}"
+            py_env["PYTHONPATH"] = os.pathsep.join(str(repo_root / name) for name in ("python", "scripts"))
+            py_env["HKRL_AUTH_TOKEN"] = token
             if eff_radiant > 0:
                 py_env["HKRL_RADIANT_MAX_TRIO_HITS"] = str(eff_radiant)
             else:
@@ -351,7 +348,7 @@ def run_single_episode(
                     env=py_env,
                     stdout=fout,
                     stderr=ferr,
-                    timeout=480,
+                    timeout=540,
                 )
             if cp.returncode != 0:
                 err_tail = (ep_dir / "game.err").read_text(encoding="utf-8", errors="ignore")[-1200:]
@@ -409,6 +406,8 @@ def run_single_episode(
                 "folder": f"games/{folder_slug}/attempt-{attempt}/game",
                 "policy_sha256": actor_sha,
                 "mod_sha256": mod_sha,
+                "save_slot": eff_slot,
+                "save_sha256": save_identity,
                 "slot_name": slot_name,
                 "draw_seed": int(draw_seed),
             }
@@ -416,6 +415,9 @@ def run_single_episode(
             part.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             part.replace(res_file)
             return receipt
+        except subprocess.TimeoutExpired as exc:
+            last_err = f"observe-collect timed out after {exc.timeout}s"
+            print(f"[lane={lane_id:02d} seed={seed} att={attempt}] {last_err}", flush=True)
         finally:
             kill_proc_tree(proc)
 
@@ -508,13 +510,15 @@ def run_parallel_cohort(
     allow_eval_radiant: bool = False,
     save_slot: int | None = None,
 ) -> list[dict[str, Any]]:
-    mod_sha = sha256(game_root / "hollow_knight_Data/Managed/Mods/HKRLEnvMod/HKRLEnvMod.dll")
+    game_root, repo_root = game_root.resolve(), repo_root.resolve()
+    observe_script, actor_bin, run_dir = observe_script.resolve(), actor_bin.resolve(), run_dir.resolve()
+    mod_sha = sha256(require_installed_mod(game_root))
     run_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
     losses = 0
     stop_early = False
 
-    # Assign seeds round-robin across workers so each worker owns a fixed lane_id/port/display!
+    # Assign seeds round-robin so each worker reuses its isolated game directory.
     buckets: list[list[int]] = [[] for _ in range(workers)]
     for i, s in enumerate(seeds):
         buckets[i % workers].append(s)
@@ -529,6 +533,7 @@ def run_parallel_cohort(
                 break
             r = run_single_episode(
                 lane_id=lane_id,
+                lane_tmp=Path(scratch) / str(lane_id),
                 seed=s,
                 game_root=game_root,
                 repo_root=repo_root,
@@ -563,13 +568,16 @@ def run_parallel_cohort(
                     (run_dir / "STOP_UNREACHABLE").write_text(f"losses={losses}\n", encoding="utf-8")
         return out
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with (
+        exclusive_game_lock(run_dir / ".evaluation.lock"),
+        tempfile.TemporaryDirectory(prefix="hkrl-lanes-") as scratch,
+        ThreadPoolExecutor(max_workers=workers) as pool,
+    ):
         futs = [pool.submit(lane_worker, i, b) for i, b in enumerate(buckets) if b]
         for f in as_completed(futs):
             results.extend(f.result())
-
-    results.sort(key=lambda r: r["seed"])
-    _write_cohort_summary(results, len(seeds), mode, workers, t0, stop_early, run_dir)
+        results.sort(key=lambda r: r["seed"])
+        _write_cohort_summary(results, len(seeds), mode, workers, t0, stop_early, run_dir)
     return results
 
 
@@ -590,12 +598,16 @@ def run_parallel_job_list(
     radiant_max_trio_hits: int = 0,
     p1_only: bool = False,
     allow_eval_radiant: bool = False,
+    save_slot: int | None = None,
 ) -> list[dict[str, Any]]:
     """Run an explicit list of per-job dicts ({seed, temperature, draw_seed, slot_name}) preserving job order."""
-    mod_sha = sha256(game_root / "hollow_knight_Data/Managed/Mods/HKRLEnvMod/HKRLEnvMod.dll")
+    game_root, repo_root = game_root.resolve(), repo_root.resolve()
+    observe_script, actor_bin, run_dir = observe_script.resolve(), actor_bin.resolve(), run_dir.resolve()
+    mod_sha = sha256(require_installed_mod(game_root))
     run_dir.mkdir(parents=True, exist_ok=True)
     if not jobs:
-        _write_cohort_summary([], 0, mode, workers, time.monotonic(), False, run_dir)
+        with exclusive_game_lock(run_dir / ".evaluation.lock"):
+            _write_cohort_summary([], 0, mode, workers, time.monotonic(), False, run_dir)
         return []
 
     eff_workers = max(1, min(workers, len(jobs)))
@@ -615,6 +627,7 @@ def run_parallel_job_list(
             slot = str(job.get("slot_name", ""))
             r = run_single_episode(
                 lane_id=lane_id,
+                lane_tmp=Path(scratch) / str(lane_id),
                 seed=s,
                 game_root=game_root,
                 repo_root=repo_root,
@@ -633,6 +646,7 @@ def run_parallel_job_list(
                 p1_only=p1_only,
                 slot_name=slot,
                 allow_eval_radiant=allow_eval_radiant,
+                save_slot=save_slot,
             )
             out.append((idx, r))
             dt = r["damage_taken"]
@@ -645,14 +659,17 @@ def run_parallel_job_list(
             )
         return out
 
-    with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+    with (
+        exclusive_game_lock(run_dir / ".evaluation.lock"),
+        tempfile.TemporaryDirectory(prefix="hkrl-lanes-") as scratch,
+        ThreadPoolExecutor(max_workers=eff_workers) as pool,
+    ):
         futs = [pool.submit(lane_worker, i, b) for i, b in enumerate(buckets) if b]
         for f in as_completed(futs):
             indexed_results.extend(f.result())
-
-    indexed_results.sort(key=lambda pair: pair[0])
-    results = [r for _, r in indexed_results]
-    _write_cohort_summary(results, len(jobs), mode, eff_workers, t0, False, run_dir)
+        indexed_results.sort(key=lambda pair: pair[0])
+        results = [r for _, r in indexed_results]
+        _write_cohort_summary(results, len(jobs), mode, eff_workers, t0, False, run_dir)
     return results
 
 
@@ -662,7 +679,7 @@ def main() -> None:
     ap.add_argument("--game-root", type=Path, required=True)
     ap.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     ap.add_argument("--observe-script", type=Path, default=Path(__file__).resolve().parent / "collect_episode.py")
-    ap.add_argument("--actor-bin", type=Path, required=True)
+    ap.add_argument("--actor-bin", type=Path, default=DEFAULT_MODEL, help="Default: download and verify the published champion")
     ap.add_argument("--run-dir", type=Path, required=True)
     ap.add_argument("--first-seed", type=int, default=10845201)
     ap.add_argument("--episodes", type=int, default=8)
@@ -675,6 +692,15 @@ def main() -> None:
     ap.add_argument("--p1-only", action="store_true")
     ap.add_argument("--save-slot", type=int, default=None, choices=(1, 2, 3, 4), help="Godhome save slot 1-4 (auto-detected if omitted)")
     args = ap.parse_args()
+    if sys.platform != "linux":
+        ap.error("Parallel evaluation needs the native Linux Hollow Knight executable. For Windows, use play.py.")
+    if not (args.game_root / "hollow_knight.x86_64").is_file():
+        ap.error("--game-root must contain hollow_knight.x86_64")
+    if args.episodes < 1 or args.workers < 0 or args.max_attempts < 1:
+        ap.error("--episodes and --max-attempts must be positive, and --workers must be nonnegative")
+    if not args.nographics and not shutil.which("xvfb-run"):
+        ap.error("Install xvfb-run or pass --nographics")
+    actor_bin = ensure_default_model(args.actor_bin)
 
     cpus = os.cpu_count() or 8
     workers = args.workers if args.workers > 0 else min(32, max(4, cpus - 4))
@@ -696,7 +722,7 @@ def main() -> None:
         game_root=args.game_root,
         repo_root=args.repo_root,
         observe_script=args.observe_script,
-        actor_bin=args.actor_bin,
+        actor_bin=actor_bin,
         run_dir=args.run_dir,
         mode="eval",
         temperatures={},

@@ -3,7 +3,6 @@
 
 PY        := python
 FLATC     ?= flatc
-FLATC_PY  ?= $(FLATC)
 CSHARP_FLATC_VERSION ?= 23.5.26
 CONDA_MOD_FLATC := $(shell \
 	if command -v conda >/dev/null 2>&1 && \
@@ -11,6 +10,7 @@ CONDA_MOD_FLATC := $(shell \
 		conda run -n hkrl-mod-build which flatc 2>/dev/null | tail -n 1; \
 	fi)
 FLATC_CS  ?= $(if $(CONDA_MOD_FLATC),$(CONDA_MOD_FLATC),$(FLATC))
+FLATC_PY  ?= $(FLATC_CS)
 PKG_DIR   := python
 FBS       := schema/hkrl.fbs
 PY_SCHEMA := python/hkrl/schema

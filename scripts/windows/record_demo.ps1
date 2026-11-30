@@ -27,6 +27,8 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $py = $null
 if ($env:VIRTUAL_ENV -and (Test-Path (Join-Path $env:VIRTUAL_ENV "Scripts/python.exe"))) {
     $py = Join-Path $env:VIRTUAL_ENV "Scripts/python.exe"
+} elseif ($env:CONDA_PREFIX -and (Test-Path (Join-Path $env:CONDA_PREFIX "python.exe"))) {
+    $py = Join-Path $env:CONDA_PREFIX "python.exe"
 } elseif (Test-Path (Join-Path $repo ".venv/Scripts/python.exe")) {
     $py = Join-Path $repo ".venv/Scripts/python.exe"
 } else {

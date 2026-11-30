@@ -18,15 +18,25 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
+import time
 import urllib.request
+import zipfile
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 MOD_RELEASE_URL = os.environ.get(
     "HKRL_MOD_URL",
     "https://github.com/XDE10/hollow-knight-DRL/releases/download/"
     "v1.0.0-sisters-champion/HKRLEnvMod.dll",
 )
 MOD_RELEASE_SHA256 = "3e568d950fc3b71898fe4d1bd64806f84e22f107f1cc6d399e0f4fc3e9245ffe"
+FLATBUFFERS_VERSION = "23.5.26"
+FLATBUFFERS_DLL = "Google.FlatBuffers.dll"
+FLATBUFFERS_PACKAGE_URL = (
+    "https://api.nuget.org/v3-flatcontainer/google.flatbuffers/"
+    f"{FLATBUFFERS_VERSION}/google.flatbuffers.{FLATBUFFERS_VERSION}.nupkg"
+)
+FLATBUFFERS_PACKAGE_SHA256 = "2a94bdd6dd8e865ccaeb27e162d5be9cb76b32438a1f33dc80fe72ace4329efa"
+FLATBUFFERS_DLL_SHA256 = "3ea40d2a8b0e6fbc442656d9b573c57854ae5029889987c249e3e29610b281fe"
 
 
 def sha256_file(path: Path) -> str:
@@ -35,6 +45,26 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def download_verified(url: str, dest: Path, expected_sha256: str) -> None:
+    """Download into a private file and publish only after verification."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 180
+    with tempfile.TemporaryDirectory(prefix=".hkrl-download-", dir=dest.parent) as work:
+        tmp = Path(work) / dest.name
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(url, timeout=15) as response, tmp.open("wb") as handle:
+            while chunk := response.read1(1024 * 1024):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Download exceeded its time limit: {url}")
+                digest.update(chunk)
+                handle.write(chunk)
+        if digest.hexdigest() != expected_sha256:
+            raise RuntimeError(
+                f"SHA-256 mismatch for {url}: {digest.hexdigest()} != {expected_sha256}"
+            )
+        tmp.replace(dest)
 
 
 def parse_steam_library_paths(vdf_path: Path) -> list[Path]:
@@ -126,12 +156,12 @@ def discover_hollow_knight(explicit: Path | None = None) -> Path:
     )
 
 
-def find_save_dir(explicit: Path | None = None) -> Path | None:
+def find_save_dir(explicit: Path | None = None, *, use_override: bool = True) -> Path | None:
     """Locate Hollow Knight's OS-standard save directory without hardcoded user paths."""
     if explicit is not None:
         return explicit.expanduser().resolve()
     env_dir = os.environ.get("HKRL_SAVE_DIR", "").strip()
-    if env_dir:
+    if use_override and env_dir:
         return Path(env_dir).expanduser().resolve()
 
     candidates: list[Path] = []
@@ -168,40 +198,36 @@ def discover_save_slot(
     explicit: int | None = None,
     runtime_conf: dict[str, str] | None = None,
     save_dir: Path | None = None,
+    *,
+    use_save_dir_override: bool = True,
 ) -> tuple[int, list[int]]:
-    """Resolve Hollow Knight save slot (1-4) without hardcoding any fixed slot.
-
-    Priority: explicit CLI arg -> HKRL_SAVE_SLOT env -> hkrl-runtime.conf ->
-    auto-scan local user{1..4}.dat (preferring a modded save slot if multiple exist)
-    -> fallback to slot 1.
-    """
-    if explicit is not None and 1 <= explicit <= 4:
-        return int(explicit), [int(explicit)]
-
-    env_slot = _parse_slot(os.environ.get("HKRL_SAVE_SLOT"))
-    if env_slot is not None:
-        return env_slot, [env_slot]
-
-    if runtime_conf:
-        conf_slot = _parse_slot(runtime_conf.get("HKRL_SAVE_SLOT"))
-        if conf_slot is not None:
-            return conf_slot, [conf_slot]
-
-    sdir = find_save_dir(save_dir)
-    if sdir is not None and sdir.is_dir():
-        existing = [
-            s
-            for s in (1, 2, 3, 4)
-            if (sdir / f"user{s}.dat").is_file() and (sdir / f"user{s}.dat").stat().st_size > 0
-        ]
-        if existing:
-            if len(existing) == 1:
-                return existing[0], existing
-            modded = [s for s in existing if (sdir / f"user{s}.modded.json").is_file()]
-            chosen = modded[0] if modded else existing[0]
-            return chosen, existing
-
-    return 1, []
+    """Use a configured slot or the single nonempty save found on disk."""
+    sdir = find_save_dir(save_dir, use_override=use_save_dir_override)
+    existing = [] if sdir is None else [
+        slot for slot in range(1, 5)
+        if (path := sdir / f"user{slot}.dat").is_file() and path.stat().st_size > 0
+    ]
+    selected = explicit
+    if selected is None:
+        raw = os.environ.get("HKRL_SAVE_SLOT") or (runtime_conf or {}).get("HKRL_SAVE_SLOT")
+        selected = _parse_slot(raw)
+        if raw and selected is None:
+            raise ValueError("HKRL_SAVE_SLOT must be an integer from 1 to 4.")
+    if not existing:
+        raise FileNotFoundError(
+            f"No Hollow Knight save files found in {sdir or 'the standard save directories'}. "
+            "Open Hollow Knight and prepare a save with Sisters of Battle unlocked."
+        )
+    if selected is not None:
+        if selected not in existing:
+            raise FileNotFoundError(f"Save slot {selected} is missing in {sdir}. Existing: {existing}.")
+        return selected, existing
+    if len(existing) != 1:
+        raise ValueError(
+            f"Multiple Hollow Knight saves found in {sdir}: {existing}. "
+            "Pass --save-slot N for the save that has Sisters of Battle unlocked."
+        )
+    return existing[0], existing
 
 
 def resolve_port(
@@ -226,43 +252,65 @@ def resolve_port(
     return default
 
 
-def install_mod(game_root: Path, *, local_dll: Path | None = None, force: bool = False) -> Path:
+def mod_install_path(game_root: Path) -> Path:
     managed = game_root / "hollow_knight_Data/Managed"
-    if not managed.is_dir():
-        raise FileNotFoundError(f"Managed directory missing: {managed}")
-
-    # Verify HK Modding API is installed (MMHOOK_Assembly-CSharp.dll is created by Modding API)
     if not (managed / "MMHOOK_Assembly-CSharp.dll").is_file():
-        print(
-            "[WARN] MMHOOK_Assembly-CSharp.dll was not found in Managed/.\n"
-            "       Make sure the Hollow Knight Modding API is installed first (e.g. via Lumafly).\n"
-            "       See docs/setup_guide.md for the 2-minute setup instructions.",
-            flush=True,
+        raise FileNotFoundError(
+            f"Modding API is missing in {managed}. Install it with Lumafly first "
+            "(see docs/setup_guide.md)."
         )
+    return managed / "Mods/HKRLEnvMod/HKRLEnvMod.dll"
 
-    dst = managed / "Mods/HKRLEnvMod/HKRLEnvMod.dll"
-    dst.parent.mkdir(parents=True, exist_ok=True)
 
-    if dst.is_file() and not force and sha256_file(dst) == MOD_RELEASE_SHA256:
+def require_installed_mod(game_root: Path) -> Path:
+    dll = mod_install_path(game_root)
+    runtime = dll.with_name(FLATBUFFERS_DLL)
+    if not dll.is_file() or not runtime.is_file() or sha256_file(runtime) != FLATBUFFERS_DLL_SHA256:
+        raise FileNotFoundError(
+            f"HKRL Mod or its FlatBuffers runtime is missing or incomplete in {dll.parent}. "
+            "Run python scripts/install_mod.py first."
+        )
+    return dll
+
+
+def install_mod(game_root: Path, *, local_dll: Path | None = None, force: bool = False) -> Path:
+    dst = mod_install_path(game_root)
+    runtime = dst.with_name(FLATBUFFERS_DLL)
+    if local_dll is not None and not local_dll.is_file():
+        raise FileNotFoundError(f"Local HKRLEnvMod.dll does not exist: {local_dll}")
+    expected_mod = sha256_file(local_dll) if local_dll is not None else MOD_RELEASE_SHA256
+    mod_ok = dst.is_file() and sha256_file(dst) == expected_mod
+    runtime_ok = runtime.is_file() and sha256_file(runtime) == FLATBUFFERS_DLL_SHA256
+    if not force and mod_ok and runtime_ok:
         print(f"[HKRL] HKRLEnvMod.dll is already up to date at {dst}", flush=True)
         return dst
 
-    # Prefer local freshly-built DLL if provided or already built in repo
-    repo_dll = local_dll or (REPO_ROOT / "mod/HKRLEnvMod/bin/Release/HKRLEnvMod.dll")
-    if repo_dll.is_file() and (local_dll is not None or sha256_file(repo_dll) == MOD_RELEASE_SHA256):
-        shutil.copy2(repo_dll, dst)
-        print(f"[HKRL] Installed local HKRLEnvMod.dll -> {dst} (sha256={sha256_file(dst)[:12]})", flush=True)
-        return dst
-
-    tmp = dst.with_suffix(".dll.download")
-    print(f"[HKRL] Downloading prebuilt HKRLEnvMod.dll from GitHub Releases -> {dst} ...", flush=True)
-    urllib.request.urlretrieve(MOD_RELEASE_URL, tmp)
-    digest = sha256_file(tmp)
-    if digest != MOD_RELEASE_SHA256:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Downloaded HKRLEnvMod.dll SHA-256 mismatch: {digest} != {MOD_RELEASE_SHA256}")
-    tmp.replace(dst)
-    print(f"[HKRL] Installed verified HKRLEnvMod.dll -> {dst} (sha256={digest[:12]})", flush=True)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".hkrl-install-", dir=dst.parent) as work:
+        staged_mod = Path(work) / dst.name
+        staged_runtime = Path(work) / runtime.name
+        if force or not mod_ok:
+            if local_dll is None:
+                download_verified(MOD_RELEASE_URL, staged_mod, expected_mod)
+            else:
+                shutil.copyfile(local_dll, staged_mod)
+                if sha256_file(staged_mod) != expected_mod:
+                    raise RuntimeError(f"Local Mod changed during installation: {local_dll}")
+        if not runtime_ok:
+            sidecar = local_dll.with_name(FLATBUFFERS_DLL) if local_dll is not None else None
+            if sidecar is not None and sidecar.is_file():
+                shutil.copyfile(sidecar, staged_runtime)
+            else:
+                package = Path(work) / "flatbuffers.nupkg"
+                download_verified(FLATBUFFERS_PACKAGE_URL, package, FLATBUFFERS_PACKAGE_SHA256)
+                with zipfile.ZipFile(package) as archive:
+                    staged_runtime.write_bytes(archive.read(f"lib/net46/{FLATBUFFERS_DLL}"))
+            if sha256_file(staged_runtime) != FLATBUFFERS_DLL_SHA256:
+                raise RuntimeError("SHA-256 mismatch for Google.FlatBuffers.dll")
+            staged_runtime.replace(runtime)
+        if staged_mod.is_file():
+            staged_mod.replace(dst)
+    print(f"[HKRL] Installed HKRLEnvMod and FlatBuffers -> {dst.parent}", flush=True)
     return dst
 
 

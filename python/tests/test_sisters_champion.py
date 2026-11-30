@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -76,7 +77,7 @@ def test_public_docs_contain_no_internal_team_wording() -> None:
 
 
 def test_save_slot_auto_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify save slot resolution works cleanly across any slot 1-4 with zero hardcoded slot 3."""
+    """Preflight requires an existing save and an explicit choice when slots are ambiguous."""
     scripts_root = str(REPO_ROOT / "scripts")
     if scripts_root not in sys.path:
         sys.path.insert(0, scripts_root)
@@ -85,30 +86,155 @@ def test_save_slot_auto_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.delenv("HKRL_SAVE_SLOT", raising=False)
     monkeypatch.delenv("HKRL_PORT", raising=False)
 
-    # Empty save dir falls back to slot 1
-    assert discover_save_slot(save_dir=tmp_path) == (1, [])
+    with pytest.raises(FileNotFoundError, match="No Hollow Knight save files"):
+        discover_save_slot(save_dir=tmp_path)
 
     # Single existing save slot (e.g. slot 2) is auto-detected
     (tmp_path / "user2.dat").write_bytes(b"save2")
     assert discover_save_slot(save_dir=tmp_path) == (2, [2])
 
-    # Multiple save slots prefer a modded slot if present, else lowest existing slot
     (tmp_path / "user1.dat").write_bytes(b"save1")
-    assert discover_save_slot(save_dir=tmp_path) == (1, [1, 2])
     (tmp_path / "user2.modded.json").write_text("{}", encoding="utf-8")
-    assert discover_save_slot(save_dir=tmp_path) == (2, [1, 2])
+    with pytest.raises(ValueError, match="Multiple Hollow Knight saves"):
+        discover_save_slot(save_dir=tmp_path)
+    with pytest.raises(FileNotFoundError, match="Save slot 4 is missing"):
+        discover_save_slot(explicit=4, save_dir=tmp_path)
 
     # Explicit / env / runtime_conf overrides always take priority
-    assert discover_save_slot(explicit=4, save_dir=tmp_path) == (4, [4])
-    assert discover_save_slot(runtime_conf={"HKRL_SAVE_SLOT": "3"}, save_dir=tmp_path) == (3, [3])
-    monkeypatch.setenv("HKRL_SAVE_SLOT", "4")
-    assert discover_save_slot(runtime_conf={"HKRL_SAVE_SLOT": "3"}, save_dir=tmp_path) == (4, [4])
+    assert discover_save_slot(explicit=1, save_dir=tmp_path) == (1, [1, 2])
+    conf = {"HKRL_SAVE_SLOT": "2"}
+    assert discover_save_slot(runtime_conf=conf, save_dir=tmp_path) == (2, [1, 2])
+    monkeypatch.setenv("HKRL_SAVE_SLOT", "1")
+    assert discover_save_slot(runtime_conf=conf, save_dir=tmp_path) == (1, [1, 2])
+    assert discover_save_slot(explicit=2, runtime_conf=conf, save_dir=tmp_path) == (2, [1, 2])
 
     # Port resolution honors explicit -> env -> runtime_conf -> default
     assert resolve_port(None, {"HKRL_PORT": "5601"}, default=5555) == 5601
     monkeypatch.setenv("HKRL_PORT", "5602")
     assert resolve_port(None, {"HKRL_PORT": "5601"}, default=5555) == 5602
     assert resolve_port(5603, {"HKRL_PORT": "5601"}, default=5555) == 5603
+
+
+def test_installer_repairs_missing_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An existing mod and a fresh directory both need the verified sidecar."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
+    import install_mod
+
+    managed = tmp_path / "hollow_knight_Data/Managed"
+    managed.mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="Modding API is missing"):
+        install_mod.install_mod(tmp_path)
+    (managed / "MMHOOK_Assembly-CSharp.dll").touch()
+
+    source = tmp_path / "local"
+    source.mkdir()
+    mod = source / "HKRLEnvMod.dll"
+    mod.write_bytes(b"test assembly")
+    runtime = source / install_mod.FLATBUFFERS_DLL
+    runtime.write_bytes(b"test runtime")
+    monkeypatch.setattr(install_mod, "FLATBUFFERS_DLL_SHA256", _sha256(runtime))
+    installed = install_mod.install_mod(tmp_path, local_dll=mod)
+    assert install_mod.require_installed_mod(tmp_path) == installed
+    installed_runtime = installed.with_name(runtime.name)
+    installed_runtime.unlink()
+    assert install_mod.install_mod(tmp_path, local_dll=mod) == installed
+    assert installed_runtime.read_bytes() == runtime.read_bytes()
+    assert installed.read_bytes() == mod.read_bytes()
+
+
+def test_default_model_verifies_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
+    import play
+
+    model = tmp_path / "champion.bin"
+    model.write_bytes(b"corrupt cache")
+    source = tmp_path / "release.bin"
+    source.write_bytes(b"correct release")
+    monkeypatch.setattr(play, "DEFAULT_MODEL", model)
+    monkeypatch.setattr(play, "DEFAULT_MODEL_URL", source.as_uri())
+    monkeypatch.setattr(play, "DEFAULT_MODEL_SHA256", _sha256(source))
+    assert play.ensure_default_model(model) == model
+    assert model.read_bytes() == source.read_bytes()
+
+    receipt = tmp_path / "unity-seed.txt"
+    receipt.write_text("2\n1234\n", encoding="utf-8")
+    assert play.verify_unity_seed(receipt, 2, 1234) == 1234
+    with pytest.raises(RuntimeError, match="Unity seed receipt"):
+        play.verify_unity_seed(receipt, 2, 1235)
+
+
+def test_play_records_seed_from_game(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS_DIR))
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
+    import play
+
+    model = tmp_path / "custom.bin"
+    model.write_bytes(b"model")
+    mod = tmp_path / "HKRLEnvMod.dll"
+    mod.write_bytes(b"mod")
+    monkeypatch.setattr(play, "find_game_exe", lambda _: tmp_path / "game")
+    monkeypatch.setattr(play, "require_installed_mod", lambda _: mod)
+    monkeypatch.setenv("HKRL_SAVE_DIR", str(tmp_path / "different-directory"))
+    save_checks = []
+
+    def select_save(slot, runtime_conf, *, use_save_dir_override):
+        save_checks.append(use_save_dir_override)
+        return slot, [1, 2]
+
+    monkeypatch.setattr(play, "discover_save_slot", select_save)
+    monkeypatch.setattr(play, "wait_for_port", lambda *a, **k: True)
+    monkeypatch.setattr(play.tempfile, "tempdir", str(tmp_path))
+
+    game_env: dict[str, str] = {}
+
+    def launch(*args: object, env: dict[str, str], **kwargs: object) -> SimpleNamespace:
+        game_env.update(env)
+        return SimpleNamespace(poll=lambda: 0)
+
+    monkeypatch.setattr(play.subprocess, "Popen", launch)
+
+    class FixtureGame:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.episode = 0
+            self.obs = {"player": np.array([0, 0, 0, 0, 9, 9, 0]), "global": np.zeros(5)}
+
+        def reset(self, **kwargs: object) -> tuple[dict[str, np.ndarray], dict[str, int]]:
+            self.episode += 1
+            actual_seed = int(game_env["HKRL_ARENA_BASE_SEED"]) + self.episode - 1
+            receipt = Path(game_env["HKRL_ARENA_SEED_RECEIPT"])
+            receipt.write_text(f"{self.episode}\n{actual_seed}\n", encoding="utf-8")
+            return self.obs, {"episode_id": self.episode}
+
+        def step(self, action: object) -> tuple[dict[str, np.ndarray], float, bool, bool, dict]:
+            event = SimpleNamespace(kind=play.K.BOSS_KILLED, entity_id=0)
+            return self.obs, 0.0, True, False, {"reward_events": [event]}
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(play, "HKRLEnv", FixtureGame)
+    launch_args = dict(
+        game_root=tmp_path,
+        model_bin=model,
+        episodes=2,
+        first_seed=42,
+        port=12345,
+        save_slot=2,
+        headless=True,
+        width=1280,
+        height=720,
+    )
+    assert play.run_episodes(**launch_args, preflight=True) == []
+    assert not game_env
+    output = play.run_episodes(**launch_args)
+    assert save_checks == [False, False]
+    assert game_env["HKRL_SAVE_SLOT"] == "2"
+    assert [row["unity_reset_seed"] for row in output] == [42, 43]
+    assert all(row["win"] and row["no_hit_win"] for row in output)
+    assert all(row["mod_sha256"] == _sha256(mod) for row in output)
 
 
 def test_steam_vdf_parser_discovers_cross_drive_libraries(tmp_path: Path) -> None:

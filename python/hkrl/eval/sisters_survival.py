@@ -54,8 +54,9 @@ class SistersSurvivalPolicy(ScriptedAggroPolicy):
         else:
             jump_speeds = (False, True) if can_jump else (False,)
         candidates = []
-        for move in np.flatnonzero(mask[:3]):
-            x = pos[0] + (int(move) - 1) * 8.3 * horizon
+        for move_index in np.flatnonzero(mask[:3]):
+            move = int(move_index)
+            x = pos[0] + (move - 1) * 8.3 * horizon
             dx = np.maximum(0.0, np.abs(x - future_x) - size[:, 0] / 2)
             for leap in jump_speeds:
                 vy = 16.0 if leap else float(player[p["vel_y"]] * spaces.VEL_SCALE)
@@ -67,7 +68,7 @@ class SistersSurvivalPolicy(ScriptedAggroPolicy):
                 costs = overlap * np.where(hazard, 2.0, 1.0)
                 risk = float(costs.max() + 0.25 * costs.sum(axis=1).max())
                 preference = 0.04 * (move != preferred) + 0.025 * leap
-                candidates.append((risk + preference, risk, int(move), leap))
+                candidates.append((risk + preference, risk, move, leap))
         _, risk, move, leap = min(candidates)
         action["movement_x"] = move
         action["buttons"][jump] = int(leap)

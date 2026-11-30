@@ -11,7 +11,7 @@
 
 ## 核心实机战绩
 
-在 **1.0× 原速、1× 骨钉伤害、9 格血、0 灵魂、零外挂推理服务** 的严格条件下，于 **100 个全新未见随机种子（`19900001..19900100`）** 上实机验收：
+在 **1.0× 原速、1× 骨钉伤害、9 格血、0 灵魂、零外挂推理服务** 的条件下，于 **100 个全新未见随机种子（`19900001..19900100`）** 上实机验收。冠军回执对应的历史 Mod SHA-256 为 `abf9f0ca…`，目前下载的 Mod 为 `3e568d95…`。两个构建使用同一份已发布冠军模型，当前下载包的百局成绩待重新验收。
 
 | 训练阶段 | 100 场胜率 | 全场无伤 | 三姐妹阶段无伤 | 场均受伤 |
 | :--- | :---: | :---: | :---: | :---: |
@@ -30,68 +30,82 @@
 
 ### 第 1 步：克隆仓库并安装 Python 依赖
 
-需要 Python 3.10+（推荐 Conda 或 venv）：
+支持 Windows 和原生 Linux 版《空洞骑士》，需要 Python 3.10+。下面是 Windows PowerShell 命令：
 
-```bash
+```powershell
 git clone https://github.com/XDE10/hollow-knight-DRL.git
 cd hollow-knight-DRL
-
-# 方式 A：pip + venv（最轻量）
 python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1
-# Linux / macOS:      source .venv/bin/activate
-pip install -e "python[dev]"
-
-# 方式 B：Conda（与 CI 环境一致）
-conda env create -f environment.yml
-conda activate hkrl
+& .\.venv\Scripts\python.exe -m pip install -e ./python
 ```
+
+Linux 在仓库根目录执行：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ./python
+```
+
+Python 绑定随包安装。开发者可把 `./python` 改成 `"./python[dev]"` 安装测试工具，也可用 `conda env create -f environment.yml` 和 `conda activate hkrl`。
 
 ### 第 2 步：安装 Mod（一键自动定位游戏目录）
 
-前提：电脑已通过 Steam 安装正版《空洞骑士》（1.5.78），已通过 [Lumafly](https://themulhima.github.io/Lumafly/) 安装 Modding API，且**任意存档槽（1～4 号均可，脚本会自动检测）**已解锁神居诸神堂（详见 [`docs/setup_guide.md`](docs/setup_guide.md)）。
+1. 在 Steam 库右键《空洞骑士》，打开「属性 → 测试版」，选择 `1.5.78.11833`（Previous version）。等 Steam 下载完成，在游戏主菜单确认版本。切换游戏版本前建议备份现有存档。
+2. 退出游戏，用 [Lumafly](https://themulhima.github.io/Lumafly/) 选中这份游戏并安装 Modding API。已实测 `1.5.78.11833` 搭配 [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)。
+3. 在游戏中确认有一个存档能从神居诸神堂进入「战斗姐妹」，记下槽号并退出。新玩家需先解锁该挑战，或使用自己已有的兼容神居存档。Windows 的标准存档目录是 `%USERPROFILE%\AppData\LocalLow\Team Cherry\Hollow Knight`，其中 `user1.dat` 到 `user4.dat` 对应槽 1 到 4。如需对照本文成绩，请使用 9 格血、0 灵魂和纯粹骨钉。
 
-运行以下一键脚本，会自动通过 Steam 注册表 / `libraryfolders.vdf` 搜索任意盘符下的游戏目录，从 GitHub Release 下载校验好的预编译 `HKRLEnvMod.dll` 并安装：
+安装器通过 Steam 注册表或 `libraryfolders.vdf` 查找游戏，校验并安装 GitHub Release 的 `HKRLEnvMod.dll` 和 NuGet 的 `Google.FlatBuffers.dll`。Windows 可使用刚建好的虚拟环境执行：
 
-```bash
-python scripts/install_mod.py
+```powershell
+& .\.venv\Scripts\python.exe scripts/install_mod.py
 
 # 如需手动指定游戏目录：
-python scripts/install_mod.py --game-root "/path/to/Hollow Knight"
+& .\.venv\Scripts\python.exe scripts/install_mod.py --game-root "E:/SteamLibrary/steamapps/common/Hollow Knight"
 ```
 
-### 第 3 步：一键运行观看 AI 无伤通关战斗姐妹
+Linux 将命令中的 Python 替换为 `.venv/bin/python`。已激活 Conda 或 venv 时也可直接使用 `python`。
+
+### 第 3 步：运行一局战斗姐妹
 
 首次运行会自动从 GitHub Release [`v1.0.0-sisters-champion`](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion) 下载 `sisters_champion.bin`（`17.38 MB`）并完成 SHA-256 校验，随后弹出 `1280×720` 游戏窗口实时演示：
 
-```bash
-# Windows PowerShell 快捷启动
-.\scripts\windows\play_sisters.ps1
-
-# 跨平台 Python 启动（支持自定义局数、随机种子、无头评估、保存回执）
-python scripts/sisters/play.py
-python scripts/sisters/play.py --episodes 5 --seed 19900001 --output runs/play_results.json
+```powershell
+.\scripts\windows\play_sisters.ps1 -SaveSlot 2 -Output runs/first-episode.json
 ```
+
+把 `2` 换成实际槽号。只有一个存档时可省略 `-SaveSlot`。第 2 步手动指定了游戏目录时，这里也加上同一个 `-GameRoot "游戏目录"`。PowerShell 阻止脚本执行时，可直接运行 Python：
+
+```powershell
+& .\.venv\Scripts\python.exe scripts/sisters/play.py --save-slot 2 --output runs/first-episode.json
+```
+
+```bash
+.venv/bin/python scripts/sisters/play.py --output runs/first-episode.json
+```
+
+可在命令加 `--preflight`（PowerShell 用 `-Preflight`），检查正式启动会使用的存档、运行库、模型、端口和协议编码。预检确认存档文件存在，解锁状态请在游戏内确认。正式启动会在指定位置生成实机回执，记录胜负、Unity 种子及模型和 Mod 的 SHA-256。
 
 ---
 
-## 复现训练与百局并行评估
+## 百局并行评估与训练代码
 
 所有战斗姐妹相关脚本统一收口在 `scripts/sisters/`：
 
 ```bash
-# 100 局多进程并行原速正式验收（适合多核 Linux / 无头评测）
+# 多核原生 Linux，默认会自动下载冠军模型
 python scripts/sisters/eval_parallel.py \
   --mode eval \
   --game-root "/path/to/Hollow Knight" \
-  --actor-bin models/sisters_champion/sisters_champion.bin \
   --run-dir runs/formal100 \
   --first-seed 19900001 --episodes 100 --workers 16 --nographics
+```
 
-# 阶段 1：离线 IQL + AWR + 三集成世界模型训练
+建议先用 `--mode smoke --workers 1` 验证一局。多个并行批次应使用独立的 `--run-dir`。有多个存档时使用 `--save-slot N`。需要图形模式时安装 `xvfb-run`。
+
+训练入口包含离线 IQL、世界模型训练和在线 PPO。重现历史训练需要原始回放、审计元数据及初始 checkpoint。当前 Release 提供推理模型和世界模型，尚未发布其余训练输入。命令行参数可通过以下命令查看：
+
+```bash
 python scripts/sisters/train_offline_wm_iql.py --help
-
-# 阶段 2 & 3：在线世界模型正则 PPO + 辐辉 1 伤 GRPO + 低温退火
 python scripts/sisters/train_online_ppo.py --help
 ```
 
@@ -134,7 +148,7 @@ HKRL/
 ## 本地质量检查（开发者 / CI）
 
 ```bash
-# 运行全部 Python 检查（生成协议绑定 + ruff 格式/规范 + mypy + pytest）
+# 用 flatc 23.5.26 生成协议绑定并运行 ruff、mypy、pytest
 make check
 
 # 验证 C# Mod CI 编译（需要 .NET 8 SDK 与 flatc 23.5.26）
