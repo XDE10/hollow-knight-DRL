@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from email.message import Message
+from io import BytesIO
 from unittest.mock import MagicMock
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -42,10 +43,12 @@ def test_checkpoint_direct_response_preserves_authenticated_download(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     url = "https://registry.example/checkpoints/index.jsonl"
+    body = BytesIO(b"checkpoint index")
     response = MagicMock()
     response.__enter__.return_value = response
     response.geturl.return_value = url
-    response.read.return_value = b"checkpoint index"
+    response.headers = {}
+    response.read.side_effect = body.read
     opener = MagicMock()
     opener.open.return_value = response
     installed_handlers: list[object] = []
@@ -56,11 +59,16 @@ def test_checkpoint_direct_response_preserves_authenticated_download(
 
     monkeypatch.setattr(checkpoint_client, "build_opener", build_fake_opener)
 
-    assert checkpoint_client._http_get_bytes(
-        url,
-        auth_token="secret",
-        timeout_s=3.0,
-    ) == b"checkpoint index"
+    assert (
+        checkpoint_client._http_get_bytes(
+            url,
+            auth_token="secret",
+            timeout_s=3.0,
+            max_bytes=1024,
+            resource="checkpoint index",
+        )
+        == b"checkpoint index"
+    )
     request = opener.open.call_args.args[0]
     assert request.full_url == url
     assert request.get_header("Authorization") == "Bearer secret"
@@ -86,6 +94,8 @@ def test_checkpoint_response_origin_is_checked_before_body_read(
             "https://registry.example/checkpoints/checkpoint.pt",
             auth_token="secret",
             timeout_s=3.0,
+            max_bytes=1024,
+            resource="checkpoint",
         )
 
     response.read.assert_not_called()

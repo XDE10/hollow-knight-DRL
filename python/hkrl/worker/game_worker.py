@@ -387,14 +387,20 @@ class GameWorker:
             expected_state=self.model.state_dict(),
             limits=payload_limits,
         )
-        self.model.load_state_dict(model_state)
+        policy_version = state.get("policy_version", checkpoint_version)
+        if (
+            isinstance(policy_version, bool)
+            or not isinstance(policy_version, Integral)
+            or int(policy_version) < 0
+        ):
+            raise ValueError("checkpoint policy_version must be a non-negative integer")
         _, tuning = _checkpoint_tuning(state)
+        self.model.load_state_dict(model_state)
         if tuning is not None:
             self._apply_live_tuning(tuning)
+        if self.checkpoint_client is not None:
+            self.checkpoint_client.record_accepted(checkpoint_version, state)
         self.checkpoint_version = checkpoint_version
-        policy_version = state.get("policy_version", checkpoint_version)
-        if not isinstance(policy_version, Integral):
-            raise ValueError("checkpoint policy_version must be an integer")
         self.policy_version = int(policy_version)
         self._rnn_state = self.model.initial_state(batch_size=1, device=self.device)
         return True
