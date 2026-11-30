@@ -1,6 +1,6 @@
 # Contributing · 贡献指南
 
-Follow [English](../README.md) or [简体中文](../README.zh-CN.md) to set up the project. In `src/`, run:
+Follow [English](https://github.com/XDE10/hollow-knight-DRL#english) or [简体中文](https://github.com/XDE10/hollow-knight-DRL#简体中文) to set up the project. In `src/`, run:
 
 ```bash
 python -m pip install -e './python[dev]'
