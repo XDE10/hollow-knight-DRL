@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import flatbuffers
 
-from hkrl.spaces import DEFAULT_N_MACROS
+from hkrl.spaces import DEFAULT_N_MACROS, action_mask_layout
 
 if TYPE_CHECKING:
     import numpy as np
@@ -29,6 +29,21 @@ SCHEMA_VERSION: int = 7
 
 # FlatBuffers file_identifier (must equal the one in hkrl.fbs).
 FILE_IDENTIFIER: bytes = b"HKRL"
+
+# Semantic limits for untrusted StepResponse payloads.  These mirror the
+# protocol producer's fixed entity/action capacities and keep the remaining
+# variable-size fields comfortably below the transport frame limit.
+MAX_REWARD_EVENTS: int = 4096
+MAX_ENTITIES: int = 64
+MAX_ACTION_MASK_LENGTH: int = len(
+    action_mask_layout(enable_macro=True, n_macros=DEFAULT_N_MACROS)
+)
+MAX_INFO_BYTES: int = 16 * 1024
+
+# Generated StepResponse.Info uses vtable field offset 26.  Reading its length
+# directly lets the decoder reject an oversized string before FlatBuffers
+# copies it into a Python bytes object.
+_STEP_RESPONSE_INFO_FIELD_OFFSET: int = 26
 
 
 class Command(enum.IntEnum):
@@ -225,13 +240,33 @@ def encode_step_request(
     return bytes(builder.Output())
 
 
-def decode_step_response(frame: bytes) -> DecodedStepResponse:
+def decode_step_response(
+    frame: bytes,
+    *,
+    expected_action_mask_length: int | None = None,
+    max_entities: int = MAX_ENTITIES,
+) -> DecodedStepResponse:
     """Decode a StepResponse FlatBuffers payload.
 
     Verifies ``file_identifier`` and ``schema_version`` before reading; raises on
-    ``StatusCode.SCHEMA_MISMATCH`` divergence.
+    ``StatusCode.SCHEMA_MISMATCH`` divergence.  Vector and string cardinalities
+    are checked before any attacker-controlled collection is materialized.
     """
     import numpy as np
+
+    if expected_action_mask_length is not None:
+        if (
+            not isinstance(expected_action_mask_length, int)
+            or isinstance(expected_action_mask_length, bool)
+            or not 0 <= expected_action_mask_length <= MAX_ACTION_MASK_LENGTH
+        ):
+            raise ValueError(
+                "expected_action_mask_length must be an integer in "
+                f"[0, {MAX_ACTION_MASK_LENGTH}]"
+            )
+    if not isinstance(max_entities, int) or isinstance(max_entities, bool) or max_entities < 0:
+        raise ValueError("max_entities must be a non-negative integer")
+    entity_limit = min(max_entities, MAX_ENTITIES)
 
     fb = _generated("StepResponse")
     if not fb.StepResponse.StepResponseBufferHasIdentifier(frame, 0):
@@ -246,11 +281,44 @@ def decode_step_response(frame: bytes) -> DecodedStepResponse:
             f"error_code={error_code.name}"
         )
 
+    reward_event_count = int(response.RewardEventsLength())
+    if reward_event_count > MAX_REWARD_EVENTS:
+        raise ValueError(
+            f"reward_events length {reward_event_count} exceeds limit {MAX_REWARD_EVENTS}"
+        )
+
+    action_mask_length = int(response.ActionMaskLength())
+    if action_mask_length > MAX_ACTION_MASK_LENGTH:
+        raise ValueError(
+            f"action_mask length {action_mask_length} exceeds limit {MAX_ACTION_MASK_LENGTH}"
+        )
+    if (
+        expected_action_mask_length is not None
+        and action_mask_length != expected_action_mask_length
+        # Decode failures are emitted without a mask so their error details can
+        # still reach the caller. Normal responses always require the exact mask.
+        and not (error_code != StatusCode.OK and action_mask_length == 0)
+    ):
+        raise ValueError(
+            f"action_mask length {action_mask_length} != expected "
+            f"{expected_action_mask_length}"
+        )
+
+    observation = response.Observation()
+    _validate_observation_cardinality(observation, max_entities=entity_limit)
+
+    info_length = _flatbuffer_string_length(
+        response,
+        field_offset=_STEP_RESPONSE_INFO_FIELD_OFFSET,
+    )
+    if info_length > MAX_INFO_BYTES:
+        raise ValueError(f"info length {info_length} exceeds limit {MAX_INFO_BYTES}")
+
     reward_events = [
-        _decode_reward_event(response.RewardEvents(i)) for i in range(response.RewardEventsLength())
+        _decode_reward_event(response.RewardEvents(i)) for i in range(reward_event_count)
     ]
     action_mask = np.array(
-        [bool(response.ActionMask(i)) for i in range(response.ActionMaskLength())],
+        [bool(response.ActionMask(i)) for i in range(action_mask_length)],
         dtype=bool,
     )
 
@@ -260,7 +328,7 @@ def decode_step_response(frame: bytes) -> DecodedStepResponse:
         env_id=int(response.EnvId()),
         tick_id=int(response.TickId()),
         server_tick=int(response.ServerTick()),
-        observation=_decode_observation(response.Observation()),
+        observation=_decode_observation(observation),
         reward_events=reward_events,
         action_mask=action_mask,
         terminated=bool(response.Terminated()),
@@ -361,6 +429,32 @@ def _decode_reward_event(event: Any) -> RewardEvent:
         aux_int=int(event.AuxInt()),
         aux_int2=int(event.AuxInt2()),
     )
+
+
+def _validate_observation_cardinality(observation: Any | None, *, max_entities: int) -> None:
+    if observation is None:
+        return
+
+    entity_count = int(observation.EntitiesLength())
+    if entity_count > max_entities:
+        raise ValueError(f"entities length {entity_count} exceeds limit {max_entities}")
+
+    entity_mask_count = int(observation.EntityMaskLength())
+    if entity_mask_count != entity_count:
+        raise ValueError(
+            f"entity_mask length {entity_mask_count} != entities length {entity_count}"
+        )
+
+
+def _flatbuffer_string_length(table: Any, *, field_offset: int) -> int:
+    """Return a generated table string's byte length without copying its data."""
+    field = int(table._tab.Offset(field_offset))
+    if field == 0:
+        return 0
+
+    string = field + table._tab.Pos
+    string += int(flatbuffers.encode.Get(flatbuffers.packer.uoffset, table._tab.Bytes, string))
+    return int(flatbuffers.encode.Get(flatbuffers.packer.uoffset, table._tab.Bytes, string))
 
 
 def _decode_observation(observation: Any | None) -> DecodedObservation | None:
