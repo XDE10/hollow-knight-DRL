@@ -26,7 +26,6 @@ for _p in (_SISTERS_DIR, _SISTERS_DIR / '_lib', _SISTERS_DIR.parents[1] / 'pytho
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 import shutil
-import subprocess
 import sys
 import tarfile
 import time
@@ -746,14 +745,6 @@ def assign_rollout_temperatures(t_seeds: list[int], temp_list: list[float], n_ha
     return temps
 
 
-def sync_to_drive(conf: Path | None, dest: str, paths: list[Path]) -> None:
-    if conf is None or not conf.is_file() or not dest:
-        return
-    for p in paths:
-        if p.is_file():
-            subprocess.run(["rclone", "--config", str(conf), "copy", str(p), dest], check=False)
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--init-learner", type=Path, required=True)
@@ -764,7 +755,10 @@ def main() -> None:
     ap.add_argument("--game-root", type=Path, required=True)
     ap.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     ap.add_argument("--observe-script", type=Path, default=Path(__file__).resolve().parent / "collect_episode.py")
-    ap.add_argument("--work-dir", type=Path, default=Path("runs/sisters_online_ppo"))
+    ap.add_argument(
+        "--work-dir", type=Path, default=Path("runs/sisters_online_ppo"),
+        help="Write training outputs to this local or already mounted directory.",
+    )
     ap.add_argument("--rounds", type=int, default=8)
     ap.add_argument("--rollouts-per-round", type=int, default=64)
     ap.add_argument("--val-episodes", type=int, default=30)
@@ -829,8 +823,6 @@ def main() -> None:
     ap.add_argument("--nographics", action="store_true")
     ap.add_argument("--no-batchmode", action="store_true")
     ap.add_argument("--soft-gl", action="store_true")
-    ap.add_argument("--rclone-conf", type=Path, default=None)
-    ap.add_argument("--drive-dest", type=str, default="")
     args = ap.parse_args()
 
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -938,7 +930,6 @@ def main() -> None:
             "trio_nohit": best_trio_nohit, "trio_avg_dmg": round(best_trio_dmg, 3), "next_stage": 1,
         }]
         hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
-        sync_to_drive(args.rclone_conf, args.drive_dest, [hist_path, cur_pt, cur_bin])
         start_round = 1
 
     elite_dir = args.work_dir / "elite-pool"
@@ -1152,7 +1143,6 @@ def main() -> None:
                 )
             history.append({"round": rd, "promoted": False, "reason": "no_ppo_step_accepted", "next_stage": cur_stage})
             hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
-            sync_to_drive(args.rclone_conf, args.drive_dest, [hist_path, args.work_dir / "live.log"])
             continue
 
         cand_pt = rdir / "candidate.pt"
@@ -1198,8 +1188,7 @@ def main() -> None:
                 "next_stage": cur_stage,
             })
             hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
-            sync_to_drive(args.rclone_conf, args.drive_dest, [hist_path, args.work_dir / "live.log", work_pt, work_bin])
-            print(f"ROUND {rd} SYNCED TO {args.drive_dest} (continuous_step=True)", flush=True)
+            print(f"ROUND {rd} SAVED TO {args.work_dir} (continuous_step=True)", flush=True)
             continue
 
         rot_n = int(getattr(args, "rotating_val_episodes", 0)) if args.continuous else 0
@@ -1230,12 +1219,10 @@ def main() -> None:
             or (abs(v_wr - best_wr) <= 1e-6 and v_trio_dmg < best_trio_dmg - 0.05 and v_nh_rate >= best_nh_rate - 0.035)
             or (abs(v_wr - best_wr) <= 1e-6 and abs(v_nh_rate - best_nh_rate) <= 1e-6 and v_trio_dmg < best_trio_dmg - 0.02)
         )
-        nohit_saved = False
         if v_wins >= len(v_res) - 1 and v_nohit > peak_full_nohit:
             peak_full_nohit = v_nohit
             shutil.copy2(cand_pt, args.work_dir / "best-nohit.pt")
             shutil.copy2(cand_bin, args.work_dir / "best-nohit.bin")
-            nohit_saved = True
         if improved:
             best_wins = round(v_wr * args.val_episodes)
             best_nohit = round(v_nh_rate * args.val_episodes)
@@ -1297,19 +1284,11 @@ def main() -> None:
             "elite_zeros": elite_zeros,
         }
         history.append(rec)
-        sync_paths = [hist_path, args.work_dir / "live.log"]
-        if improved:
-            sync_paths.extend([cur_pt, cur_bin])
-        if nohit_saved:
-            sync_paths.extend([args.work_dir / "best-nohit.pt", args.work_dir / "best-nohit.bin"])
-        if args.continuous and not collapsed:
-            sync_paths.extend([work_pt, work_bin])
         if rd % 2 == 0:
             try:
                 tar_path = args.work_dir / "elite-pool.tar.gz"
                 with tarfile.open(tar_path, "w:gz") as tf:
                     tf.add(elite_dir, arcname="elite-pool")
-                sync_paths.append(tar_path)
             except Exception as exc:
                 print(f"ELITE_TAR_WARN {exc}", flush=True)
 
@@ -1396,25 +1375,20 @@ def main() -> None:
                         tf.add(p, arcname=str(p.relative_to(f_dir)))
             except Exception as exc:
                 print(f"RECEIPT_TAR_WARN {exc}", flush=True)
-            sync_paths.extend([frozen_pt, frozen_bin, receipts])
             if f_wins >= 98:
                 shutil.copy2(cand_pt, args.work_dir / "GOAL1_CHAMPION.pt")
                 shutil.copy2(cand_bin, args.work_dir / "GOAL1_CHAMPION.bin")
-                sync_paths.extend([args.work_dir / "GOAL1_CHAMPION.pt", args.work_dir / "GOAL1_CHAMPION.bin"])
                 print("GOAL1_ACCEPTED_100EP", flush=True)
             if f_wins >= 98 and f_nohit >= 95:
                 shutil.copy2(cand_pt, args.work_dir / "GOAL2_CHAMPION.pt")
                 shutil.copy2(cand_bin, args.work_dir / "GOAL2_CHAMPION.bin")
-                sync_paths.extend([args.work_dir / "GOAL2_CHAMPION.pt", args.work_dir / "GOAL2_CHAMPION.bin"])
                 hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
-                sync_to_drive(args.rclone_conf, args.drive_dest, sync_paths)
                 print("GOAL2_ACCEPTED_100EP", flush=True)
                 print("CLOUD_ONLINE_PPO_ALL_DONE", json.dumps(history[-1], indent=2), flush=True)
                 return
 
         hist_path.write_text(json.dumps(history, indent=2) + "\n", encoding="utf-8")
-        sync_to_drive(args.rclone_conf, args.drive_dest, sync_paths)
-        print(f"ROUND {rd} SYNCED TO {args.drive_dest} (promoted={improved})", flush=True)
+        print(f"ROUND {rd} SAVED TO {args.work_dir} (promoted={improved})", flush=True)
 
     print("CLOUD_ONLINE_PPO_ALL_DONE", json.dumps(history, indent=2), flush=True)
 
