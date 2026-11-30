@@ -1,18 +1,18 @@
+<a name="english"></a>
+
 # HKRL — Hollow Knight: Sisters of Battle
 
 [English](#english) · [简体中文](#简体中文)
 
-## English
-
 HKRL trains and runs a neural policy for Sisters of Battle using a C# Mod, PyTorch, and FlatBuffers. It extends [myouo/hk_Rl](https://github.com/myouo/hk_Rl) under the [MIT license](LICENSE).
 
-### Install and play
+## Install and play
 
 Install Python 3.10 or later and the native Windows or Linux version of Hollow Knight `1.5.78.11833`. On Steam, select **Previous version** under Betas. Install [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77) with [Lumafly](https://themulhima.github.io/Lumafly/). Use a save with Sisters of Battle unlocked in the Hall of Gods, then close the game.
 
 Clone this repository and run the commands from `hollow-knight-DRL`. Replace slot `2` with your save slot.
 
-#### Windows PowerShell
+### Windows PowerShell
 
 ```powershell
 git clone --depth 1 https://github.com/XDE10/hollow-knight-DRL.git
@@ -25,7 +25,7 @@ python -m venv .venv
 
 The equivalent launcher is `.\scripts\windows\play_sisters.ps1 -SaveSlot 2`.
 
-#### Linux
+### Linux
 
 ```bash
 git clone --depth 1 https://github.com/XDE10/hollow-knight-DRL.git
@@ -38,7 +38,7 @@ python3 -m venv .venv
 
 The installer verifies and installs the Mod and FlatBuffers runtime. The launcher downloads and verifies the champion from the [Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion). If Steam detection fails, pass the same `--game-root` to both scripts. Use `--preflight` to check launch prerequisites or `--output runs/episode.json` to save the result.
 
-### Evaluation and training
+## Evaluation and training
 
 Parallel evaluation uses the native Linux game. Run these commands from the repository root with your Python environment active:
 
@@ -61,19 +61,21 @@ The historical champion won 100 of 100 fights, including 65 without taking damag
 
 ---
 
-## 简体中文
+<a name="简体中文"></a>
+
+# HKRL · 空洞骑士战斗姐妹
 
 [English](#english) · [简体中文](#简体中文)
 
 HKRL 使用 C# Mod、PyTorch 和 FlatBuffers 训练并运行战斗姐妹神经网络策略。项目基于 [myouo/hk_Rl](https://github.com/myouo/hk_Rl)，采用 [MIT 许可证](LICENSE)。
 
-### 安装与运行
+## 安装与运行
 
 准备 Python 3.10 或以上版本，以及 Windows 或 Linux 原生版《空洞骑士》`1.5.78.11833`。Steam 的「测试版」选项中选择 **Previous version**。用 [Lumafly](https://themulhima.github.io/Lumafly/) 安装 [Modding API v77](https://github.com/hk-modding/api/releases/tag/1.5.78.11833-77)。确认一个存档能在神居诸神堂进入战斗姐妹，然后退出游戏。
 
 克隆后从 `hollow-knight-DRL` 执行命令。把槽号 `2` 换成自己的存档槽号。
 
-#### Windows PowerShell
+### Windows PowerShell
 
 ```powershell
 git clone --depth 1 https://github.com/XDE10/hollow-knight-DRL.git
@@ -86,7 +88,7 @@ python -m venv .venv
 
 也可使用 PowerShell 启动脚本 `.\scripts\windows\play_sisters.ps1 -SaveSlot 2`。
 
-#### Linux
+### Linux
 
 ```bash
 git clone --depth 1 https://github.com/XDE10/hollow-knight-DRL.git
@@ -99,7 +101,7 @@ python3 -m venv .venv
 
 安装器会校验并安装 Mod 和 FlatBuffers 运行库。启动器会从 [Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion) 下载并校验冠军模型。若无法自动定位游戏，为两个脚本传入同一个 `--game-root`。可加 `--preflight` 检查启动条件，或加 `--output runs/episode.json` 保存运行结果。
 
-### 评估与训练
+## 评估与训练
 
 并行评估使用原生 Linux 游戏。在仓库根目录激活 Python 环境后执行：
 
