@@ -379,6 +379,41 @@ def build_verified_cloud_rollouts(
         torch.set_num_threads(prev_threads)
 
 
+def _artifact_relative_path(value: Any, label: str, *, allow_nested: bool) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must be a non-empty relative path")
+    if "\\" in value or Path(value).is_absolute():
+        raise ValueError(f"{label} must be a portable relative path")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts) or ":" in parts[0]:
+        raise ValueError(f"{label} contains an unsafe path component")
+    if not allow_nested and len(parts) != 1:
+        raise ValueError(f"{label} must be a filename without separators")
+    return Path(*parts)
+
+
+def _resolved_artifact_path(root: Path, relative: Path, label: str) -> Path:
+    resolved_root = root.resolve(strict=True)
+    resolved = (resolved_root / relative).resolve()
+    try:
+        resolved.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ValueError(f"{label} escapes its artifact root") from exc
+    if resolved == resolved_root:
+        raise ValueError(f"{label} must name a child of its artifact root")
+    return resolved
+
+
+def _recorded_sha256(value: Any, label: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(ch not in "0123456789abcdefABCDEF" for ch in value)
+    ):
+        raise ValueError(f"{label} must be a SHA-256 digest")
+    return value.lower()
+
+
 def update_elite_pool(
     elite_dir: Path,
     roll_res: list[dict[str, Any]],
@@ -388,16 +423,25 @@ def update_elite_pool(
     temps: dict[int, float] | None = None,
 ) -> tuple[int, int]:
     elite_dir.mkdir(parents=True, exist_ok=True)
-    idx_path = elite_dir / "elite-index.json"
+    if elite_dir.is_symlink():
+        raise ValueError("Elite pool directory must not be a symlink")
+    elite_root = elite_dir.resolve(strict=True)
+    rollouts_root = rollouts_dir.resolve(strict=True)
+    idx_path = _resolved_artifact_path(elite_root, Path("elite-index.json"), "elite index")
     existing: list[dict[str, Any]] = []
     if idx_path.is_file():
         try:
-            existing = [
-                e for e in json.loads(idx_path.read_text(encoding="utf-8"))
-                if (elite_dir / str(e.get("id", ""))).is_dir()
-            ]
+            decoded = json.loads(idx_path.read_text(encoding="utf-8"))
         except Exception:
-            existing = []
+            decoded = []
+        if isinstance(decoded, list):
+            for e in decoded:
+                if not isinstance(e, dict):
+                    continue
+                entry_name = _artifact_relative_path(e.get("id"), "elite id", allow_nested=False)
+                entry_dir = _resolved_artifact_path(elite_root, entry_name, "elite entry")
+                if entry_dir.is_dir():
+                    existing.append(e)
     by_id: dict[str, dict[str, Any]] = {str(e["id"]): e for e in existing}
 
     for r in roll_res:
@@ -411,21 +455,51 @@ def update_elite_pool(
         seed = int(r["seed"])
         temp_val = float(r.get("temperature", (temps or {}).get(seed, 0.0)))
         eid = f"r{rd:02d}_s{seed}"
-        src = rollouts_dir / r["folder"]
-        ep_path = src / "episode-000.json"
-        man_path = src / "manifest.json"
+        folder = _artifact_relative_path(r.get("folder"), "rollout folder", allow_nested=True)
+        src = _resolved_artifact_path(rollouts_root, folder, "rollout folder")
+        if not src.is_dir():
+            continue
+        ep_path = _resolved_artifact_path(src, Path("episode-000.json"), "rollout receipt")
+        man_path = _resolved_artifact_path(src, Path("manifest.json"), "rollout manifest")
         if not (ep_path.is_file() and man_path.is_file()):
             continue
-        item = json.loads(man_path.read_bytes())[0]
-        tape_path = src / item["file"]
+        manifest = json.loads(man_path.read_bytes())
+        if not isinstance(manifest, list) or not manifest or not isinstance(manifest[0], dict):
+            raise ValueError("Rollout manifest must contain an item")
+        item = manifest[0]
+        tape_name = _artifact_relative_path(item.get("file"), "rollout tape", allow_nested=False)
+        if tape_name.suffix != ".npz":
+            raise ValueError("Rollout tape must be an NPZ file")
+        tape_path = _resolved_artifact_path(src, tape_name, "rollout tape")
         if not tape_path.is_file():
             continue
-        dst = elite_dir / eid
-        if not (dst / item["file"]).is_file():
-            dst.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ep_path, dst / "episode-000.json")
-            shutil.copy2(man_path, dst / "manifest.json")
-            shutil.copy2(tape_path, dst / item["file"])
+        receipt = json.loads(ep_path.read_bytes())
+        if not isinstance(receipt, dict):
+            raise ValueError("Rollout receipt must be an object")
+        expected_hash = _recorded_sha256(item.get("tape_sha256"), "manifest tape hash")
+        receipt_hash = _recorded_sha256(receipt.get("tape_sha256"), "receipt tape hash")
+        if receipt_hash != expected_hash or sha256(tape_path) != expected_hash:
+            raise ValueError(f"Rollout tape hash mismatch for {eid}")
+
+        dst_name = _artifact_relative_path(eid, "elite id", allow_nested=False)
+        if (elite_root / dst_name).is_symlink():
+            raise ValueError(f"Elite destination must not be a symlink for {eid}")
+        dst = _resolved_artifact_path(elite_root, dst_name, "elite entry")
+        dst.mkdir(parents=True, exist_ok=True)
+        dst = dst.resolve(strict=True)
+        for name in ("episode-000.json", "manifest.json", "rollout.npz"):
+            if (dst / name).is_symlink():
+                raise ValueError(f"Elite destination must not be a symlink for {eid}")
+        dst_ep = _resolved_artifact_path(dst, Path("episode-000.json"), "elite receipt")
+        dst_man = _resolved_artifact_path(dst, Path("manifest.json"), "elite manifest")
+        dst_tape = _resolved_artifact_path(dst, Path("rollout.npz"), "elite tape")
+        if len({dst_ep, dst_man, dst_tape}) != 3:
+            raise ValueError(f"Elite destination paths overlap for {eid}")
+        shutil.copy2(ep_path, dst_ep)
+        shutil.copy2(tape_path, dst_tape)
+        elite_item = dict(item)
+        elite_item["file"] = dst_tape.name
+        dst_man.write_text(json.dumps([elite_item], indent=2) + "\n", encoding="utf-8")
         by_id[eid] = {
             "id": eid,
             "round": int(rd),
@@ -440,7 +514,9 @@ def update_elite_pool(
 
     kept = sorted(by_id.values(), key=lambda e: (_tl(e), int(e.get("masks_lost", 9)), -int(e["round"]), int(e["seed"])))
     for evicted in kept[max_size:]:
-        shutil.rmtree(elite_dir / str(evicted["id"]), ignore_errors=True)
+        evicted_name = _artifact_relative_path(evicted.get("id"), "elite id", allow_nested=False)
+        evicted_dir = _resolved_artifact_path(elite_root, evicted_name, "elite entry")
+        shutil.rmtree(evicted_dir, ignore_errors=True)
     kept = kept[:max_size]
     idx_path.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
     return len(kept), sum(1 for e in kept if _tl(e) == 0)

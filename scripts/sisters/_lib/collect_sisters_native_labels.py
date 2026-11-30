@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import struct
 import time
 from pathlib import Path
@@ -247,6 +248,8 @@ def main() -> None:
     args.output.mkdir(exist_ok=False, parents=True)
     manifest = []
     cfg = load_train_config("configs/sisters_train.yaml")
+    if os.environ.get("HKRL_AUTH_TOKEN"):
+        cfg.security.require_token = True
     task = load_task_config("configs/sisters_task.yaml")
     task.action.action_repeat = 5
     task.time_limit_seconds = 480

@@ -362,7 +362,22 @@ class HKRLEnv(gym.Env):
             task_scene=self.task.scene,
         )
         self.transport.send(request)
-        response = protocol.decode_step_response(self.transport.recv(timeout_s=timeout_s))
+        frame = self.transport.recv(timeout_s=timeout_s)
+        try:
+            response = protocol.decode_step_response(
+                frame,
+                expected_action_mask_length=len(
+                    action_mask_layout(
+                        enable_macro=self.task.action.enable_macro_actions,
+                        n_macros=self.task.action.n_macro_actions,
+                    )
+                ),
+                # The mod caps wire observations at the protocol maximum; smaller
+                # task spaces are intentionally truncated by _to_gym_observation.
+                max_entities=protocol.MAX_ENTITIES,
+            )
+        except ValueError as exc:
+            raise EnvProtocolError(str(exc)) from exc
         if self._is_unbound_error_response(response):
             return response
         if response.env_id != self._env_id:

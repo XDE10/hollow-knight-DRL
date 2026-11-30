@@ -17,6 +17,12 @@ from typing import Any
 import torch
 
 from hkrl.learner.checkpoint_payload import validate_checkpoint_payload
+from hkrl.utils.secure_files import (
+    append_bytes_no_follow,
+    atomic_write_binary,
+    read_bytes_no_follow,
+    secure_directory,
+)
 
 CHECKPOINT_MANIFEST_FIELD = "checkpoint_manifest"
 
@@ -51,19 +57,16 @@ class CheckpointRegistry:
             raise ValueError(
                 "manifest_key, run_id, and model_config_digest must be configured together"
             )
-        self._manifest_key = (
-            None if manifest_key is None else validate_manifest_key(manifest_key)
-        )
+        self._manifest_key = None if manifest_key is None else validate_manifest_key(manifest_key)
         self._run_id = None if run_id is None else _validate_run_id(run_id)
         self._model_config_digest = (
             None
             if model_config_digest is None
             else _validate_model_config_digest(model_config_digest)
         )
-        self.root = str(Path(root).expanduser().resolve())
-        self._root_path = Path(self.root)
+        self._root_path = secure_directory(root)
+        self.root = str(self._root_path)
         self._index_path = self._root_path / "index.jsonl"
-        self._root_path.mkdir(parents=True, exist_ok=True)
         self._metas: dict[int, CheckpointMeta] = {}
         self._has_signed_metas = False
         self._load_index()
@@ -104,11 +107,11 @@ class CheckpointRegistry:
         validate_checkpoint_payload(payload)
         filename = f"checkpoint_v{version:06d}.pt"
         path = self._root_path / filename
-        torch.save(payload, path)
+        sha256 = atomic_write_binary(path, lambda stream: torch.save(payload, stream))
         meta = CheckpointMeta(
             version=version,
             path=filename,
-            sha256=_sha256_file(path),
+            sha256=sha256,
             policy_version=policy_version,
             created_step=step,
             run_id=self._run_id,
@@ -138,41 +141,41 @@ class CheckpointRegistry:
         return _checkpoint_path(self._root_path, path)
 
     def _load_index(self) -> None:
-        if not self._index_path.exists():
+        try:
+            lines = read_bytes_no_follow(self._index_path).decode("utf-8").splitlines()
+        except FileNotFoundError:
             return
 
-        with open(self._index_path, encoding="utf-8") as fh:
-            for line_no, line in enumerate(fh, start=1):
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    payload = json.loads(stripped)
-                    meta = _meta_from_payload(payload)
-                except (TypeError, ValueError, KeyError) as exc:
-                    raise ValueError(f"invalid checkpoint index line {line_no}") from exc
-                _checkpoint_path(self._root_path, meta.path)
-                if meta.version in self._metas:
-                    raise ValueError(f"duplicate checkpoint version {meta.version}")
-                if meta.manifest_hmac is not None:
-                    self._has_signed_metas = True
-                if self._manifest_key is not None:
-                    if meta.manifest_hmac is None:
-                        raise ValueError("authenticated registry contains an unsigned checkpoint")
-                    assert self._run_id is not None
-                    assert self._model_config_digest is not None
-                    if (
-                        meta.run_id != self._run_id
-                        or meta.model_config_digest != self._model_config_digest
-                    ):
-                        raise ValueError("checkpoint manifest belongs to another run or model")
-                    verify_checkpoint_manifest(meta, self._manifest_key)
-                self._metas[meta.version] = meta
+        for line_no, line in enumerate(lines, start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                payload = json.loads(stripped)
+                meta = _meta_from_payload(payload)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ValueError(f"invalid checkpoint index line {line_no}") from exc
+            _checkpoint_path(self._root_path, meta.path)
+            if meta.version in self._metas:
+                raise ValueError(f"duplicate checkpoint version {meta.version}")
+            if meta.manifest_hmac is not None:
+                self._has_signed_metas = True
+            if self._manifest_key is not None:
+                if meta.manifest_hmac is None:
+                    raise ValueError("authenticated registry contains an unsigned checkpoint")
+                assert self._run_id is not None
+                assert self._model_config_digest is not None
+                if (
+                    meta.run_id != self._run_id
+                    or meta.model_config_digest != self._model_config_digest
+                ):
+                    raise ValueError("checkpoint manifest belongs to another run or model")
+                verify_checkpoint_manifest(meta, self._manifest_key)
+            self._metas[meta.version] = meta
 
     def _append_meta(self, meta: CheckpointMeta) -> None:
-        with open(self._index_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(_meta_payload(meta), sort_keys=True))
-            fh.write("\n")
+        encoded = (json.dumps(_meta_payload(meta), sort_keys=True) + "\n").encode("utf-8")
+        append_bytes_no_follow(self._index_path, encoded)
 
     def _next_version(self) -> int:
         return 1 if not self._metas else max(self._metas) + 1
@@ -248,9 +251,7 @@ def validate_checkpoint_binding(payload: dict[str, object], meta: CheckpointMeta
         "policy_version": policy_version,
         "created_step": created_step,
         "run_id": _validate_run_id(binding["run_id"]),
-        "model_config_digest": _validate_model_config_digest(
-            binding["model_config_digest"]
-        ),
+        "model_config_digest": _validate_model_config_digest(binding["model_config_digest"]),
     }
     expected = _checkpoint_binding(meta)
     if actual != expected or payload.get("policy_version") != meta.policy_version:
@@ -310,11 +311,11 @@ def _meta_payload(meta: CheckpointMeta) -> dict[str, object]:
 
 def _checkpoint_path(root: Path, path: str) -> Path:
     _validate_checkpoint_path(path)
-    checkpoint_path = Path(path)
+    checkpoint_path = Path(path).expanduser()
     if not checkpoint_path.is_absolute():
         checkpoint_path = root / checkpoint_path
     resolved_root = root.resolve()
-    resolved_checkpoint = checkpoint_path.expanduser().resolve()
+    resolved_checkpoint = checkpoint_path.parent.resolve() / checkpoint_path.name
     try:
         resolved_checkpoint.relative_to(resolved_root)
     except ValueError as exc:
@@ -323,7 +324,12 @@ def _checkpoint_path(root: Path, path: str) -> Path:
 
 
 def _validate_checkpoint_path(path: Any) -> None:
-    if not isinstance(path, str) or not path.strip() or Path(path) == Path("."):
+    if (
+        not isinstance(path, str)
+        or not path.strip()
+        or Path(path) == Path(".")
+        or Path(path).name in {"", ".", ".."}
+    ):
         raise ValueError("checkpoint path must name a file")
 
 
@@ -377,11 +383,3 @@ def _validate_manifest_hmac(value: Any) -> str:
         raise ValueError("checkpoint manifest_hmac must be a SHA-256 digest")
     _validate_sha256(value)
     return value.lower()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
