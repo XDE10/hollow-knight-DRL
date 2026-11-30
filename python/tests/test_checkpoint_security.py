@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 import torch
-
 from hkrl.learner.checkpoint_payload import (
     DEFAULT_CHECKPOINT_PAYLOAD_LIMITS,
     validate_checkpoint_payload,

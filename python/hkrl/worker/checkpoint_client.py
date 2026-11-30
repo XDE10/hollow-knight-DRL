@@ -30,7 +30,6 @@ from hkrl.learner.checkpoint_payload import (
 )
 from hkrl.learner.checkpoint_registry import CheckpointMeta
 
-
 DEFAULT_MAX_INDEX_BYTES = 1024 * 1024
 DEFAULT_MAX_CHECKPOINT_BYTES = 256 * 1024 * 1024
 

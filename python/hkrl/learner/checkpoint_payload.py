@@ -160,17 +160,10 @@ def _validate_checkpoint_resources(
         children: Iterable[tuple[str, object, int]]
         if isinstance(value, Mapping):
             item_count = len(value)
-            children = (
-                (f"{name}.{key}", child, depth + 1) for key, child in value.items()
-            )
-        elif isinstance(value, (Sequence, Set)) and not isinstance(
-            value, (str, bytes, bytearray)
-        ):
+            children = ((f"{name}.{key}", child, depth + 1) for key, child in value.items())
+        elif isinstance(value, (Sequence, Set)) and not isinstance(value, (str, bytes, bytearray)):
             item_count = len(value)
-            children = (
-                (f"{name}[{index}]", child, depth + 1)
-                for index, child in enumerate(value)
-            )
+            children = ((f"{name}[{index}]", child, depth + 1) for index, child in enumerate(value))
         else:
             continue
         identity = id(value)
@@ -261,9 +254,12 @@ def _validate_state_mapping(
 
 
 def _validate_tensor(name: str, value: torch.Tensor, *, check_finite: bool) -> None:
-    if check_finite and (value.is_floating_point() or value.is_complex()):
-        if not bool(torch.isfinite(value.detach()).all().cpu().item()):
-            raise ValueError(f"{name} contains non-finite values")
+    if (
+        check_finite
+        and (value.is_floating_point() or value.is_complex())
+        and not bool(torch.isfinite(value.detach()).all().cpu().item())
+    ):
+        raise ValueError(f"{name} contains non-finite values")
 
 
 def _validate_non_negative_int(name: str, value: object) -> None:
