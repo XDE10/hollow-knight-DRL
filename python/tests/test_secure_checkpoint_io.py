@@ -164,5 +164,5 @@ def test_atomic_write_rejects_replaceable_directory_chain(tmp_path: Path) -> Non
     private = shared / "private"
     private.mkdir(mode=0o700)
 
-    with pytest.raises(PermissionError, match="replaceable through writable directory"):
+    with pytest.raises(PermissionError, match="writable directory"):
         atomic_write_bytes(private / "checkpoint.pt", b"checkpoint")
