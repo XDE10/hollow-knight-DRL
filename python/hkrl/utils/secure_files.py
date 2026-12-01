@@ -6,6 +6,7 @@ import hashlib
 import os
 import secrets
 import stat
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,8 +26,7 @@ def secure_directory(path: str | Path, *, create: bool = True) -> Path:
         raise NotADirectoryError(f"secure storage path is not a directory: {requested}")
 
     directory = requested.resolve(strict=True)
-    if os.name != "nt":
-        _validate_directory_chain(directory)
+    _validate_directory_chain(directory)
     return directory
 
 
@@ -138,6 +138,8 @@ def _optional_open_flags() -> int:
 
 
 def _validate_directory_chain(directory: Path) -> None:
+    if sys.platform == "win32":
+        return
     owner = os.geteuid()
     directory_stat = directory.stat()
     if directory_stat.st_uid != owner:
@@ -169,7 +171,7 @@ def _validate_opened_path(path: Path, opened_stat: os.stat_result, *, require_ow
         raise OSError(f"secure file path changed while it was opened: {path}")
     if opened_stat.st_nlink != 1:
         raise OSError(f"secure file must not have multiple hard links: {path}")
-    if os.name != "nt":
+    if sys.platform != "win32":
         if opened_stat.st_mode & _DIRECTORY_WRITE_BITS:
             raise PermissionError(f"secure file is writable by another user: {path}")
         if require_owner and opened_stat.st_uid != os.geteuid():

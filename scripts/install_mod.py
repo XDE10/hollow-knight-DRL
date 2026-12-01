@@ -26,9 +26,9 @@ import zipfile
 MOD_RELEASE_URL = os.environ.get(
     "HKRL_MOD_URL",
     "https://github.com/XDE10/hollow-knight-DRL/releases/download/"
-    "v1.0.0-sisters-champion/HKRLEnvMod-0.8.1.dll",
+    "v0.8.2/HKRLEnvMod-0.8.2.dll",
 )
-MOD_RELEASE_SHA256 = "cc7591e8e63d9f446c5033fe79e4cac21875805484752d434d1488550de4456e"
+MOD_RELEASE_SHA256 = "0dfdea4a272e0d3c90882280e9bf77ff9e6670446cfc90dd9fa5023d35ea4da6"
 FLATBUFFERS_VERSION = "23.5.26"
 FLATBUFFERS_DLL = "Google.FlatBuffers.dll"
 FLATBUFFERS_PACKAGE_URL = (

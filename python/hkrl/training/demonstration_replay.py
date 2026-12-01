@@ -139,12 +139,13 @@ def _central_directory_member_count(path: Path, payload: bytes) -> int:
 def _read_array_header(path: Path, archive: ZipFile, member: ZipInfo) -> _ArrayHeader:
     with archive.open(member) as stream:
         version = np.lib.format.read_magic(stream)
+        # Older NumPy type stubs omit the runtime header-size keyword.
         if version == (1, 0):
-            shape, _, dtype = np.lib.format.read_array_header_1_0(
+            shape, _, dtype = np.lib.format.read_array_header_1_0(  # type: ignore[call-arg]
                 stream, max_header_size=_MAX_NPY_HEADER_BYTES
             )
         elif version == (2, 0):
-            shape, _, dtype = np.lib.format.read_array_header_2_0(
+            shape, _, dtype = np.lib.format.read_array_header_2_0(  # type: ignore[call-arg]
                 stream, max_header_size=_MAX_NPY_HEADER_BYTES
             )
         else:

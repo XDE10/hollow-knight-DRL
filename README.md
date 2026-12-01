@@ -36,7 +36,7 @@ python3 -m venv .venv
 .venv/bin/python scripts/sisters/play.py --save-slot 2
 ```
 
-The installer verifies and installs the Mod and FlatBuffers runtime. The launcher downloads and verifies the champion from the [Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion). If Steam detection fails, pass the same `--game-root` to both scripts. Use `--preflight` to check launch prerequisites or `--output runs/episode.json` to save the result.
+The installer verifies and installs HKRLEnvMod and the FlatBuffers runtime. Rerun it when updating to replace older Mod builds. The launcher downloads and verifies the champion from the [Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion). If Steam detection fails, pass the same `--game-root` to both scripts. Use `--preflight` to check launch prerequisites or `--output runs/episode.json` to save the result.
 
 ## Evaluation and training
 
@@ -99,7 +99,7 @@ python3 -m venv .venv
 .venv/bin/python scripts/sisters/play.py --save-slot 2
 ```
 
-安装器会校验并安装 Mod 和 FlatBuffers 运行库。启动器会从 [Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion) 下载并校验冠军模型。若无法自动定位游戏，为两个脚本传入同一个 `--game-root`。可加 `--preflight` 检查启动条件，或加 `--output runs/episode.json` 保存运行结果。
+安装器会校验并安装 HKRLEnvMod 和 FlatBuffers 运行库。更新项目后请重新运行安装器，以替换旧版 Mod。启动器会从 [Release](https://github.com/XDE10/hollow-knight-DRL/releases/tag/v1.0.0-sisters-champion) 下载并校验冠军模型。若无法自动定位游戏，为两个脚本传入同一个 `--game-root`。可加 `--preflight` 检查启动条件，或加 `--output runs/episode.json` 保存运行结果。
 
 ## 评估与训练
 

@@ -515,8 +515,9 @@ def update_elite_pool(
     kept = sorted(by_id.values(), key=lambda e: (_tl(e), int(e.get("masks_lost", 9)), -int(e["round"]), int(e["seed"])))
     for evicted in kept[max_size:]:
         evicted_name = _artifact_relative_path(evicted.get("id"), "elite id", allow_nested=False)
-        evicted_dir = _resolved_artifact_path(elite_root, evicted_name, "elite entry")
-        shutil.rmtree(evicted_dir, ignore_errors=True)
+        _resolved_artifact_path(elite_root, evicted_name, "elite entry")
+        # Remove the named directory without following a link to another entry.
+        shutil.rmtree(elite_root / evicted_name, ignore_errors=True)
     kept = kept[:max_size]
     idx_path.write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
     return len(kept), sum(1 for e in kept if _tl(e) == 0)

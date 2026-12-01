@@ -1,6 +1,5 @@
 name: hkrl
 channels:
-  - pytorch
   - conda-forge
   - defaults
 dependencies:
@@ -17,8 +16,7 @@ dependencies:
   - "python-flatbuffers>=24.3.25"
   - "flatbuffers>=24.3.25"
   - "psutil>=5.9"
-  - "pytorch>=2.2"
-  - "cpuonly"
+  - "conda-forge::pytorch >=2.6 cpu*"
 
   # Dev dependencies from python[dev].
   - "ruff>=0.4"

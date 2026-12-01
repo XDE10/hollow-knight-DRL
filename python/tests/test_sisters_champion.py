@@ -411,7 +411,12 @@ def test_elite_pool_rejects_symlink_escapes(
     _write_elite_candidate(outside_source)
     linked_source = rollouts / "games/linked"
     linked_source.parent.mkdir(parents=True)
-    linked_source.symlink_to(outside_source, target_is_directory=True)
+    try:
+        linked_source.symlink_to(outside_source, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink creation requires developer mode or privilege")
+        raise
     row = {"win": True, "seed": 7, "folder": "games/linked"}
     elite = tmp_path / "elite-pool"
     with pytest.raises(ValueError, match="escapes its artifact root"):
